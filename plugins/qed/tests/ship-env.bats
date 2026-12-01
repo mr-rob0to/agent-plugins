@@ -182,7 +182,7 @@ auto_copy() {  # prints the copied folder
   run --separate-stderr env_at "$c" models
   [ "$status" -eq 2 ]
   [ -z "$output" ]
-  [ "$stderr" = "finding: unknown key 'models' (reviewer, security-reviewer, review-mode, review-guide, pr-template, pr-template-fallback, usage)" ]
+  [ "$stderr" = "finding: unknown key 'models' (reviewer, security-reviewer, review-mode, review-guide, pr-template, pr-template-fallback, repo, usage)" ]
   # --root was a key in an earlier copy of this gate. It has no use here, so it is gone.
   run --separate-stderr env_at "$c" --root
   [ "$status" -eq 2 ]
@@ -744,6 +744,118 @@ a_repo() {  # $1 name; prints the path
   [ "$status" -eq 2 ]
   [ -z "$output" ]
   [ "$stderr" = "finding: no bundled pull request template at $c/PULL_REQUEST_TEMPLATE.md" ]
+}
+
+# ---- repo ------------------------------------------------------------------
+# The repository the gate's REST calls name, as owner/name. It comes from
+# origin's URL and never from gh, whose repo command is built on GitHub's GraphQL
+# API, which Claude Code's cloud sessions cannot reach.
+
+origin_at() {  # $1 origin URL, or nothing for a repo with no origin; prints the repo
+  local r="$TEST_HOME/origin-repo"
+  rm -rf "$r"
+  git init -q -b main "$r"
+  [ -z "${1:-}" ] || git -C "$r" remote add origin "$1"
+  echo "$r"
+}
+
+repo_of() {  # $1 copied folder, $2 repo
+  (cd "$2" && "$1/ship-env" repo)
+}
+
+@test "repo names owner/name from every shape of GitHub remote" {
+  c="$(skill_copy)"
+  for url in \
+    https://github.com/octo-org/hello.world \
+    https://github.com/octo-org/hello.world.git \
+    https://github.com/octo-org/hello.world/ \
+    git@github.com:octo-org/hello.world.git \
+    ssh://git@github.com/octo-org/hello.world.git \
+    ssh://git@ssh.github.com:443/octo-org/hello.world.git \
+    http://local_proxy@127.0.0.1:41935/git/octo-org/hello.world
+  do
+    r="$(origin_at "$url")"
+    run --separate-stderr repo_of "$c" "$r"
+    [ "$status" -eq 0 ] || { echo "$url: $stderr"; return 1; }
+    [ "$output" = octo-org/hello.world ] || { echo "$url read as $output"; return 1; }
+    [ -z "$stderr" ]
+  done
+}
+
+# A remote on another forge with the same owner and name is not the GitHub
+# repository of that name, and a call against that one would read or edit the
+# wrong repository.
+@test "repo refuses a remote that is not on GitHub, without printing its URL" {
+  c="$(skill_copy)"
+  for url in \
+    https://gitlab.com/octo-org/hello.world.git \
+    git@gitlab.com:octo-org/hello.world.git \
+    https://token-value@example.com/octo-org/hello.world \
+    http://127.0.0.1:41935/octo-org/hello.world
+  do
+    r="$(origin_at "$url")"
+    run --separate-stderr repo_of "$c" "$r"
+    [ "$status" -eq 2 ] || { echo "$url answered $output"; return 1; }
+    [ -z "$output" ]
+    [[ "$stderr" == "finding: origin is not a GitHub repository this can name; set SHIP_REPO=<owner>/<name> to name it" ]] \
+      || { echo "$url: $stderr"; return 1; }
+    # A URL can carry a token, so the finding never repeats it.
+    [[ "$stderr" != *token-value* ]]
+  done
+}
+
+@test "repo refuses a local path, which names no repository on GitHub" {
+  c="$(skill_copy)"
+  for url in "$TEST_HOME/remote.git" ../remote.git "file://$TEST_HOME/octo-org/hello.world"; do
+    r="$(origin_at "$url")"
+    run --separate-stderr repo_of "$c" "$r"
+    [ "$status" -eq 2 ] || { echo "$url answered $output"; return 1; }
+    [ -z "$output" ]
+    [[ "$stderr" == 'finding: origin is not a GitHub repository'* ]]
+  done
+}
+
+@test "repo with no origin is a finding, never an empty answer" {
+  c="$(skill_copy)"
+  r="$(origin_at)"
+  run --separate-stderr repo_of "$c" "$r"
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == 'finding: no origin remote here; '* ]]
+}
+
+@test "repo refuses a GitHub URL that does not name exactly an owner and a name" {
+  c="$(skill_copy)"
+  for url in https://github.com/octo-org https://github.com/octo-org/hello/extra \
+             'https://github.com/octo-org/hello%20world' http://local_proxy@127.0.0.1:41935/octo-org/hello; do
+    r="$(origin_at "$url")"
+    run --separate-stderr repo_of "$c" "$r"
+    [ "$status" -eq 2 ] || { echo "$url answered $output"; return 1; }
+    [ -z "$output" ]
+  done
+}
+
+@test "SHIP_REPO names the repository outright and is held to the same spelling" {
+  c="$(skill_copy)"
+  r="$(origin_at https://gitlab.com/elsewhere/other.git)"
+  SHIP_REPO=octo-org/hello.world run --separate-stderr repo_of "$c" "$r"
+  [ "$status" -eq 0 ]
+  [ "$output" = octo-org/hello.world ]
+  for bad in octo-org 'octo-org/hello world' 'octo-org/../x' octo-org/hello/extra '../hello' 'octo-org/hello?x=1'; do
+    SHIP_REPO="$bad" run --separate-stderr repo_of "$c" "$r"
+    [ "$status" -eq 2 ] || { echo "SHIP_REPO=$bad answered $output"; return 1; }
+    [ -z "$output" ]
+    [[ "$stderr" == 'finding: SHIP_REPO is not <owner>/<name>'* ]] || { echo "$bad: $stderr"; return 1; }
+  done
+}
+
+@test "repo takes no argument" {
+  c="$(skill_copy)"
+  r="$(origin_at https://github.com/octo-org/hello.world)"
+  run --separate-stderr bash -c 'cd "$1" && "$2/ship-env" repo extra' _ "$r" "$c"
+  [ "$status" -eq 2 ]
+  [ -z "$output" ]
+  [[ "$stderr" == 'finding: usage: ship-env '* ]]
 }
 
 # ---- review-mode -----------------------------------------------------------

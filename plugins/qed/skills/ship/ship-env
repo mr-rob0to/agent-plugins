@@ -2,7 +2,8 @@
 # Answers what /ship needs to know from outside the repository being shipped:
 # the step 6 and step 7 reviewers, whether the gate may run one review instead
 # of two, where the repository keeps its pull request template, and what a Codex
-# review used. Called by SKILL.md, which sits beside it.
+# review used, and which GitHub repository the pull request goes to. Called by
+# SKILL.md, which sits beside it.
 #
 # It lives beside SKILL.md for the reasons ship-guard does: the skill folder is
 # installed or copied as one unit and the helper travels with it, and /ship runs
@@ -12,7 +13,7 @@ set -u
 
 finding() { printf 'finding: %s\n' "$*" >&2; exit 2; }
 
-usage="usage: ship-env reviewer | security-reviewer | review-mode <claim> <sensitive> | review-guide <base> | pr-template <repo> | pr-template-fallback | usage"
+usage="usage: ship-env reviewer | security-reviewer | review-mode <claim> <sensitive> | review-guide <base> | pr-template <repo> | pr-template-fallback | repo | usage"
 
 # pwd -P resolves a skill folder installed as a link, so the bundled files are
 # read from the real folder and not from wherever the link sits.
@@ -379,6 +380,67 @@ codex_usage() {
   '
 }
 
+# The repository on GitHub that the gate reads its default branch from and opens
+# its pull request in, as owner/name. Every call the gate makes to GitHub is a
+# REST call, `gh api repos/<owner>/<name>/...`, because gh's pull request, issue
+# and repository commands are built on GitHub's GraphQL API, which Claude Code's
+# cloud sessions cannot reach, and REST answers the same on any host where gh is
+# signed in. So the name comes from git and not from gh, whose own answer to
+# "which repository is this" is a GraphQL query.
+#
+# It is read from origin's URL in the shapes GitHub hands out (https, ssh and
+# the scp form git@github.com:owner/name, ssh.github.com on port 443 included),
+# and the one Claude Code's cloud sessions give a clone, which reaches GitHub
+# through a git proxy on the loopback address at /git/owner/name. Any other host
+# is a finding, not a guess: a GitLab remote named foo/bar is not
+# github.com/foo/bar, and a call against the GitHub repository of that name would
+# read or edit the wrong one. The finding never repeats the URL, which can carry
+# a token. SHIP_REPO names the repository outright for a remote this does not
+# read, and is held to the same spelling.
+#
+# The spelling is the set GitHub allows in an owner and a repository name, and
+# nothing else: the answer goes into a URL path, so a slash, a dot-dot or a
+# query character here would point the call somewhere else.
+repo_slug() {
+  local url rest host path owner name bad part
+  if [ -n "${SHIP_REPO:-}" ]; then
+    path="$SHIP_REPO"
+    bad="finding: SHIP_REPO is not <owner>/<name>; set it to the repository's GitHub owner and name, such as octo-org/hello.world"
+  else
+    url="$(git remote get-url origin 2>/dev/null)" \
+      || finding "no origin remote here; the pull request goes to origin's repository on GitHub, so add origin or set SHIP_REPO=<owner>/<name>"
+    bad="finding: origin is not a GitHub repository this can name; set SHIP_REPO=<owner>/<name> to name it"
+    host=""; path=""
+    case "$url" in
+      https://* | http://* | ssh://*)
+        rest="${url#*://}"
+        host="${rest%%/*}"
+        [ "$host" = "$rest" ] || path="${rest#*/}" ;;
+      *://*) ;;
+      [!/.]*@*:*)
+        rest="${url#*@}"
+        host="${rest%%:*}"
+        path="${rest#*:}" ;;
+    esac
+    host="${host##*@}"
+    case "$host" in
+      github.com | ssh.github.com | ssh.github.com:443) ;;
+      127.0.0.1:* | localhost:*)
+        case "$path" in git/*) path="${path#git/}" ;; *) path="" ;; esac ;;
+      *) path="" ;;
+    esac
+    path="${path%/}"; path="${path%.git}"
+  fi
+  case "$path" in */*) ;; *) printf '%s\n' "$bad" >&2; exit 2 ;; esac
+  owner="${path%%/*}"; name="${path#*/}"
+  for part in "$owner" "$name"; do
+    case "$part" in
+      '' | . | .. | *[!A-Za-z0-9._-]*) printf '%s\n' "$bad" >&2; exit 2 ;;
+    esac
+  done
+  printf '%s/%s\n' "$owner" "$name"
+}
+
 cmd="${1:-}"; shift || true
 case "$cmd" in
   '') finding "$usage" ;;
@@ -401,9 +463,12 @@ case "$cmd" in
     [ -f "$here/PULL_REQUEST_TEMPLATE.md" ] \
       || finding "no bundled pull request template at $here/PULL_REQUEST_TEMPLATE.md"
     printf '%s\n' "$here/PULL_REQUEST_TEMPLATE.md" ;;
+  repo)
+    [ $# -eq 0 ] || finding "$usage"
+    repo_slug ;;
   usage)
     [ $# -eq 0 ] || finding "$usage"
     codex_usage ;;
-  *) finding "unknown key '$cmd' (reviewer, security-reviewer, review-mode, review-guide, pr-template, pr-template-fallback, usage)" ;;
+  *) finding "unknown key '$cmd' (reviewer, security-reviewer, review-mode, review-guide, pr-template, pr-template-fallback, repo, usage)" ;;
 esac
 exit 0

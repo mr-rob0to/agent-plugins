@@ -191,6 +191,10 @@ left over from an earlier push, turns the check red.
   skill can change what the gate does.
 - A repository you open can define its own `ship` skill and take the bare
   `/ship` name. `/qed:ship` always means this one.
-- It works with GitHub only. The pull request and the CI watch go through `gh`.
+- It works with GitHub only. The pull request and the CI watch go through
+  `gh api`, GitHub's REST API, and never through `gh pr` or `gh repo view`, which
+  use GraphQL. So it runs the same in a Claude Code cloud session, where GraphQL
+  is blocked, as on your own machine. The repository is read from `origin`; for a
+  remote it cannot read, set `SHIP_REPO=<owner>/<name>`.
 - Token counts for a review come only from `codex`. Any other reviewer's are
   reported as `unknown`.

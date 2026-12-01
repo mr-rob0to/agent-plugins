@@ -32,10 +32,12 @@ Never hardcode `main`, `master`, `develop`, `staging`, or `trunk`. Gather all
 available signals, then reconcile.
 
 ```bash
-gh repo view --json defaultBranchRef -q .defaultBranchRef.name 2>/dev/null
 git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null
 git branch -r
 ```
+
+The forge's own answer is read once the helpers below are resolved, because the
+repository's name comes from `ship-env`. It is the last block of this step.
 
 Also check what the repo says about itself: `CLAUDE.md`, `AGENTS.md`,
 `CONTRIBUTING.md`, `.github/PULL_REQUEST_TEMPLATE.md`, and any branching section
@@ -45,7 +47,7 @@ Resolve in this order:
 
 1. **A base branch the user named** for this ship, in this conversation. Always wins.
 2. **The repo's own written convention**, if the docs state one explicitly.
-3. **The forge's default branch** (`gh repo view`), for GitHub repos.
+3. **The forge's default branch** (`gh api "repos/$REPO"`, below), for GitHub repos.
 4. **`origin/HEAD`**, as the last resort.
 
 Then:
@@ -54,8 +56,8 @@ Then:
   will have a stale `origin/HEAD`, a docs file describing the old flow, and a new
   forge default, all at once. Guessing here sends the whole gate against the wrong
   tree. Report exactly what each source said.
-- **If there is no `gh` or no GitHub remote**, say so, fall back to `origin/HEAD`
-  plus the repo docs, and confirm with the user before proceeding.
+- **If there is no `gh`, or `ship-env repo` finds no GitHub repository behind `origin`**, say so,
+  fall back to `origin/HEAD` plus the repo docs, and confirm with the user before proceeding.
 
 Record the resolved name and reuse it. It is written `$BASE` below.
 
@@ -109,6 +111,22 @@ below is a refusal that stops the gate, never a warning to note and pass.
 from the bundled copy in `config/` beside it. A fresh install runs before anyone
 has written a config file, and an update, which replaces the bundled files,
 never touches the operator's own.
+
+### Read the forge's default branch
+
+Every call the gate makes to GitHub goes through its REST API, as `gh api repos/$REPO/...`.
+None goes through gh's pull request, issue or repository commands: those are built on GitHub's
+GraphQL API, which Claude Code's cloud sessions cannot reach, while REST answers the same there
+and on any host where `gh` is signed in. The repository's name comes from `origin`'s URL, through
+`ship-env repo`, and not from `gh`, for the same reason.
+
+```bash
+REPO="$("$SHIP_ENV" repo)" && gh api "repos/$REPO" --jq .default_branch
+```
+
+Record `$REPO` beside `$BASE` and reuse it in steps 8 and 9. A finding from `ship-env repo` is
+the no-GitHub case above; `SHIP_REPO=<owner>/<name>` names the repository for a remote it cannot
+read. Then reconcile the base as above.
 
 ## Step 0.5. Classify the review
 
@@ -758,34 +776,61 @@ the first match reads the gate as closed over code it never covered.
 one the operator gave for this ship, else the subject of the branch's first
 commit after `$BASE`.
 
-`gh pr create` refuses a branch that already has an open pull request, and a branch shipped again
+GitHub refuses a second open pull request for the same branch and base, and a branch shipped again
 after review feedback has exactly that. So look it up first: edit its body, keeping the title the
-operator has seen, and open one only when there is none.
+operator has seen, and open one only when there is none. The title and the body go to GitHub as a
+JSON request built by `jq`, so the filled prose reaches it byte for byte. The last line prints the
+pull request's link, the one to report.
 
 ```bash
 TITLE="${SHIP_TITLE:-$(git log --format=%s "origin/$BASE..HEAD" | tail -n 1)}"
-PR_NUMBER="$(gh pr list --head "$BRANCH" --base "$BASE" --state open --json number --jq '.[0].number // empty')"
+PR_NUMBER="$(gh api -X GET "repos/$REPO/pulls" -f head="${REPO%%/*}:$BRANCH" -f base="$BASE" -f state=open --jq '.[0].number // empty')" || {
+  echo "finding: cannot look up the open pull request for $BRANCH in $REPO" >&2; exit 2
+}
 if [ -n "$PR_NUMBER" ]; then
-  gh pr edit "$PR_NUMBER" --body-file "$BODY"
+  jq -n --rawfile body "$BODY" '{body: $body}' | gh api -X PATCH "repos/$REPO/pulls/$PR_NUMBER" --input - --silent || exit 2
 else
-  gh pr create --base "$BASE" --title "$TITLE" --body-file "$BODY"
+  PR_NUMBER="$(jq -n --arg base "$BASE" --arg head "$BRANCH" --arg title "$TITLE" --rawfile body "$BODY" \
+    '{base: $base, head: $head, title: $title, body: $body}' \
+    | gh api -X POST "repos/$REPO/pulls" --input - --jq .number)" || exit 2
 fi
+gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .html_url
 ```
+
+Record `$PR_NUMBER` with `$BASE` and `$REPO`: every later edit names it.
 
 **Every later push rebuilds the body and edits the pull request**, step 9's
 included. The attestation names the commit that is actually out there, so a body
 left behind after a fix pass names a commit that is no longer the head.
 
 ```bash
-gh pr edit --title "$TITLE" --body-file "$BODY"
+jq -n --arg title "$TITLE" --rawfile body "$BODY" '{title: $title, body: $body}' \
+  | gh api -X PATCH "repos/$REPO/pulls/$PR_NUMBER" --input - --silent
 ```
 
 ## Step 9. CI
 
 Watch until green. Report the run URL. A red run, or one that never started, is not shipped.
 
+List the workflow runs GitHub started for the commit that was pushed, then watch each one by its
+ID. A bare `gh run watch` asks which run to watch, and an agent's shell cannot answer it. An empty
+list means no run has started yet: list again after a short wait, and if none ever appears, that is
+the run that never started.
+
 ```bash
-gh run watch
+HEAD_SHA="$(git rev-parse HEAD)"
+gh api -X GET "repos/$REPO/actions/runs" -f head_sha="$HEAD_SHA" --jq '.workflow_runs[] | "\(.id)\t\(.name)\t\(.status)\t\(.html_url)"'
+# then, for each run ID listed:
+gh run watch "$RUN_ID" -R "$REPO" --exit-status
+```
+
+Checks that do not run in GitHub Actions report on the commit itself. Read both once every run
+is done; a check that is not green there is not shipped either. GitHub calls the combined status
+`pending` when nothing has reported one at all, so `pending over 0 statuses` means none, not a wait.
+
+```bash
+gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100" --jq '.check_runs[] | "\(.name)\t\(.status)\t\(.conclusion // "-")"'
+gh api "repos/$REPO/commits/$HEAD_SHA/status" --jq '"combined: \(.state) over \(.total_count) statuses", (.statuses[] | "\(.context)\t\(.state)")'
 ```
 
 **A fix made while CI is red is a fix pass like any other.** It is the easiest
@@ -828,7 +873,8 @@ to the file step 8 left behind puts two in the body, the stale one first.
 BODY="$(mktemp)"
 # write the filled template into "$BODY" again, over the new head
 "$SHIP_GUARD" attest >> "$BODY"
-gh pr edit --title "$TITLE" --body-file "$BODY"
+jq -n --arg title "$TITLE" --rawfile body "$BODY" '{title: $title, body: $body}' \
+  | gh api -X PATCH "repos/$REPO/pulls/$PR_NUMBER" --input - --silent
 ```
 
 ## Stop and report (do not proceed)
@@ -923,6 +969,12 @@ All of these mean: go back and do the step properly.
 - **`ship-attest-check verify <head>`** reads a pull request body on stdin and agrees only when
   its one attestation names that head and binds every phase the mode owes to it. A repository's
   CI runs it through the reusable `ship-attestation` workflow; the gate itself never calls it.
+- **`ship-env repo` names the GitHub repository as `owner/name`** from `origin`'s URL: the
+  https, ssh and `git@github.com:` shapes, and the loopback git proxy a Claude Code cloud
+  session clones through. Any other remote is a finding that never repeats the URL;
+  `SHIP_REPO=<owner>/<name>` names the repository instead, held to the same spelling. Every
+  GitHub call after it is REST through `gh api`, so the gate needs no GraphQL and runs the same
+  in a cloud session as on a laptop.
 - Each config file carries a note saying what it is for; read it before changing it.
 - **A review's usage comes from its reviewer's own counts or not at all.** Only `codex exec`
   gives them, through `--json`, and `"$SHIP_ENV" usage` turns one run's events into the

@@ -401,12 +401,36 @@ EOF
   [[ "$table" == *'The remote head is not the commit that was pushed'* ]]
 }
 
-# gh pr create refuses a branch that already has an open pull request, which is
+# GitHub refuses a second open pull request for one branch and base, which is
 # what a branch shipped again after review feedback has. The lookup keeps it on
 # its own pull request, and the edit keeps the title the operator has seen.
 @test "step 8 edits the branch's open pull request and opens one only when there is none" {
-  grep -qxF 'PR_NUMBER="$(gh pr list --head "$BRANCH" --base "$BASE" --state open --json number --jq '"'"'.[0].number // empty'"'"')"' "$SHIP_MD"
-  [ "$(grep -E '^ *gh pr edit "\$PR_NUMBER"' "$SHIP_MD")" = '  gh pr edit "$PR_NUMBER" --body-file "$BODY"' ]
+  eight="$(unwrapped '/^## Step 8\./,/^## Step 9\./p' "$SHIP_MD")"
+  [[ "$eight" == *'PR_NUMBER="$(gh api -X GET "repos/$REPO/pulls" -f head="${REPO%%/*}:$BRANCH" -f base="$BASE" -f state=open --jq '"'"'.[0].number // empty'"'"')"'* ]]
+  # The edit of a pull request that is already open sends the body alone.
+  [[ "$eight" == *"jq -n --rawfile body \"\$BODY\" '{body: \$body}' | gh api -X PATCH \"repos/\$REPO/pulls/\$PR_NUMBER\""* ]]
+  # A lookup that could not look is not "no pull request".
+  [[ "$eight" == *'cannot look up the open pull request'* ]]
+}
+
+# gh pr, gh issue and gh repo view are built on GitHub's GraphQL API, which
+# Claude Code's cloud sessions cannot reach. REST through gh api answers the same
+# everywhere, so no block in the skill and no helper beside it calls the others.
+@test "no block in the skill and no helper calls a gh command built on GraphQL" {
+  mkdir -p "$TEST_HOME/blocks"
+  awk -v f="$TEST_HOME/blocks/all.sh" '
+    /^```bash$/ { inside = 1; next }
+    /^```$/ { inside = 0; next }
+    inside { print > f }' "$SHIP_MD"
+  [ -s "$TEST_HOME/blocks/all.sh" ] || { echo "SKILL.md has no bash blocks"; return 1; }
+  for f in "$TEST_HOME/blocks/all.sh" "$SKILL_DIR"/ship-*; do
+    hits="$(grep -nE '(^|[^A-Za-z0-9_-])gh +(pr|issue|repo|search|project|label|release|api +graphql)([^A-Za-z0-9_-]|$)' "$f" || true)"
+    [ -z "$hits" ] || { echo "$f calls gh through GraphQL:"; echo "$hits"; return 1; }
+  done
+  # And the repository's name comes from origin, never from gh.
+  zero="$(unwrapped '/^## Step 0\./,/^## Step 0\.5/p' "$SHIP_MD")"
+  [[ "$zero" == *'REPO="$("$SHIP_ENV" repo)"'* ]]
+  [[ "$zero" == *'gh api "repos/$REPO" --jq .default_branch'* ]]
 }
 
 @test "step 8 fills the repo's own template and passes a title and a body file" {
@@ -415,11 +439,11 @@ EOF
   # --fill ignores the repository's template and scrapes the commits instead.
   # The assertion is on the command line, because the prose that retires the
   # flag names it too.
-  create="$(grep -nE '^ *gh pr create' "$SHIP_MD")"
-  [ -n "$create" ] || { echo "step 8 never opens the pull request"; return 1; }
-  [[ "$create" != *'--fill'* ]] || { echo "gh pr create still uses --fill: $create"; return 1; }
-  [[ "$create" == *'--title'* ]]
-  [[ "$create" == *'--body-file'* ]]
+  [[ "$eight" == *'gh api -X POST "repos/$REPO/pulls" --input -'* ]] \
+    || { echo "step 8 never opens the pull request"; return 1; }
+  # The title and the filled body go in explicitly, never scraped from commits.
+  [[ "$eight" == *"'{base: \$base, head: \$head, title: \$title, body: \$body}'"* ]]
+  [[ "$eight" == *'--arg title "$TITLE" --rawfile body "$BODY"'* ]]
   # The whole invocation, not a prefix of it: "$SHIP_ENV" pr-template is also
   # the first half of the fallback line.
   [[ "$eight" == *'"$SHIP_ENV" pr-template "$(git rev-parse --show-toplevel)"'* ]]
@@ -451,9 +475,9 @@ EOF
   [[ "$nine" != *'you are rationalizing'* ]] || { echo "the step 9 range ran on"; return 1; }
   # The attestation names the commit that is out there. A push that does not
   # rebuild it leaves the body naming a commit that is no longer the head.
-  [[ "$eight" == *'gh pr edit'* ]]
-  [[ "$nine" == *'gh pr edit --title'* ]]
-  [[ "$nine" == *'--body-file'* ]]
+  [[ "$eight" == *'gh api -X PATCH "repos/$REPO/pulls/$PR_NUMBER"'* ]]
+  [[ "$nine" == *"jq -n --arg title \"\$TITLE\" --rawfile body \"\$BODY\" '{title: \$title, body: \$body}'"* ]]
+  [[ "$nine" == *'gh api -X PATCH "repos/$REPO/pulls/$PR_NUMBER" --input -'* ]]
   # The command, not the word: the prose above it says "attestation" too.
   [[ "$nine" == *'"$SHIP_GUARD" attest >> "$BODY"'* ]]
   # attest appends, so a body reused from step 8 gets a second attestation with
