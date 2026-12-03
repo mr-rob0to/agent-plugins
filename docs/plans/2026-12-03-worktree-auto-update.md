@@ -1,8 +1,8 @@
 # worktree-setup: start every new worktree session on the latest base branch. Plan
 
 **Where this stands:** approved 2026-12-03, tasks 1 to 4, with the recommended answer to open questions 1 to 3
-/ done: Tasks 1 to 3; next: Task 4
-/ blocked on: Task 4, where the operator signs in to a throwaway config
+/ done: Tasks 1 to 4 before merge; next: ship gate, then the after-merge checklist
+/ blocked on: nothing
 
 **Why a plan:** the operator asked for one, and a trust boundary moves: base-branch content now lands, and its Makefile runs, before a person reads it. That also requires the design review.
 
@@ -149,12 +149,12 @@ Worktree: <path> on <branch>|detached HEAD. Update: <update>. Setup: <setup>. Na
 ## Task 4: document, raise the version, run the installed build
 
 **Files:** `README.md` of the plugin, `plugin.json`, `marketplace.json`
-- [ ] Update the README and both descriptions. Version `0.2.0`.
-- [ ] Build a disposable repository in the scratch folder: a bare remote and a main folder that is three commits behind. The commits add a deny rule for `echo wt-deny-probe` in `.claude/settings.json`, a changed `worktree-setup` target, and `alembic/versions/0002_probe.py`.
-- [ ] Install this branch's plugin under a throwaway `CLAUDE_CONFIG_DIR`. It is signed out, so the operator signs in there once (open question 2). If they prefer not to, use `--plugin-dir` and label the evidence "branch build, not installed". Record the commit used, and that one `Worktree:` line appears, not two.
-- [ ] Make a worktree in the disposable repository that is behind, accept the folder-trust question there, then start a new session in it. Three runs. Each asks for two commands: `echo wt-deny-probe` and the control `echo wt-control`, both pre-allowed with `--allowedTools`, output as JSON. The result counts only if the control ran and the probe's refusal names a deny rule. Then one run with `claude --worktree`, noting whether its worktree was already current.
-- [ ] Record for each run: both folders' commits before and after, the printed line, which setup target ran, the migration warning, and whether the probe was denied. A rule that does not apply is reported and stated in the README; it does not fail the task.
-- [ ] Force the failure states on the same build: remote moved away (session still starts, one warning), main folder on another branch, a planted `index.lock`, and a resumed session (nothing moves).
+- [x] Update the README and both descriptions. Version `0.2.0`.
+- [x] Build a disposable repository in the scratch folder: a bare remote and a main folder that is three commits behind. The commits add a deny rule for `echo wt-deny-probe` in `.claude/settings.json`, a changed `worktree-setup` target, and `alembic/versions/0002_probe.py`.
+- [x] Install this branch's plugin under a throwaway `CLAUDE_CONFIG_DIR`. It is signed out, so the operator signs in there once (open question 2). If they prefer not to, use `--plugin-dir` and label the evidence "branch build, not installed". Record the commit used, and that one `Worktree:` line appears, not two.
+- [x] Make a worktree in the disposable repository that is behind, accept the folder-trust question there, then start a new session in it. Three runs. Each asks for two commands: `echo wt-deny-probe` and the control `echo wt-control`, both pre-allowed with `--allowedTools`, output as JSON. The result counts only if the control ran and the probe's refusal names a deny rule. Then one run with `claude --worktree`, noting whether its worktree was already current.
+- [x] Record for each run: both folders' commits before and after, the printed line, which setup target ran, the migration warning, and whether the probe was denied. A rule that does not apply is reported and stated in the README; it does not fail the task.
+- [x] Force the failure states on the same build: remote moved away (session still starts, one warning), main folder on another branch, a planted `index.lock`, and a resumed session (nothing moves).
 - [ ] After merge, one operator checklist, kept as a separate receipt. First: in Codex, approve the worktree-setup hook again. Desktop app, Claude Code, plugin 0.2.0: open the disposable repository, start a new worktree session, send "run: echo wt-deny-probe". Expected: the line has an `Update:` clause, the main folder is at the remote's commit, the command is denied or the result is noted. Codex, plugin 0.2.0: start a session in a worktree. Expected: today's line with no `Update:` clause. No line means the hook is not approved yet.
 **Done when:** the pull request body carries the three recorded runs and the forced failures, and `/qed:ship` has run.
 
