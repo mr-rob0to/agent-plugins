@@ -299,3 +299,158 @@ setup_ran() { [ -f "$WT/marker" ]; }
   [ "$(at "$MAIN")" = "$before" ]
   [ "$(at "$WT")" = "$before" ]
 }
+
+# Main folder. These match the main folder's clause only.
+main_is() {  # $1 the expected result
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"; main folder $1"* ]]
+}
+tip7() { short "$SEED"; }
+git_refused() { main_is "left alone (git refused, see $(ulog))"; }
+
+@test "17: an unrelated edit and untracked file do not block the main folder" {
+  remote_repo
+  advance other one
+  git -C "$MAIN" pull -q; worktree claude/x
+  advance file two
+  old="$(short "$MAIN")"
+  echo mine > "$MAIN/other"; echo mine > "$MAIN/untracked"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  main_is "updated from $old"
+  [ "$(at "$MAIN")" = "$(at "$SEED")" ]
+  [ "$(git -C "$MAIN" branch --show-current)" = main ]
+  [ "$(cat "$MAIN/other")" = mine ]
+  [ "$(cat "$MAIN/untracked")" = mine ]
+  [ "$(cat "$MAIN/file")" = two ]
+}
+
+@test "18: a main folder on another branch, or detached, is left alone" {
+  remote_repo; worktree claude/x
+  advance file two
+  git -C "$MAIN" switch -q -c feat/y
+  before="$(at "$MAIN")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  main_is "left alone (on feat/y, not main)"
+  [ "$(at "$MAIN")" = "$before" ]
+  [ "$(git -C "$MAIN" branch --show-current)" = feat/y ]
+  git -C "$MAIN" switch -q --detach
+  hook_claude "$WT"
+  main_is "left alone (detached HEAD)"
+  [ "$(at "$MAIN")" = "$before" ]
+}
+
+@test "19: a local base with its own commit is not merged" {
+  remote_repo; worktree claude/x
+  advance file two
+  git -C "$MAIN" commit -q --allow-empty -m mine
+  before="$(at "$MAIN")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  git_refused
+  [ "$(at "$MAIN")" = "$before" ]
+}
+
+@test "20: an ignored file in the main folder is not overwritten" {
+  remote_repo; worktree claude/x
+  echo .env >> "$MAIN/.git/info/exclude"
+  echo secret > "$MAIN/.env"
+  advance .env theirs
+  before="$(at "$MAIN")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  git_refused
+  [ "$(cat "$MAIN/.env")" = secret ]
+  [ "$(at "$MAIN")" = "$before" ]
+}
+
+@test "21: a branch setting cannot turn stashing back on" {
+  remote_repo; worktree claude/x
+  advance file two
+  git -C "$MAIN" config branch.main.mergeOptions --autostash
+  echo mine > "$MAIN/file"
+  before="$(at "$MAIN")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  git_refused
+  [ "$(cat "$MAIN/file")" = mine ]
+  [ -z "$(git -C "$MAIN" stash list)" ]
+  [ "$(at "$MAIN")" = "$before" ]
+}
+
+@test "22: no git hook runs" {
+  remote_repo; worktree claude/x
+  advance file two
+  printf '#!/bin/sh\necho ran > "%s"\n' "$TEST_HOME/hook-ran" > "$MAIN/.git/hooks/post-merge"
+  chmod +x "$MAIN/.git/hooks/post-merge"
+  old="$(short "$MAIN")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  main_is "updated from $old"
+  refute [ -e "$TEST_HOME/hook-ran" ]
+}
+
+@test "23: new migration files are named and documents are not" {
+  remote_repo; worktree claude/x
+  advance docs/migrations/x.md doc
+  advance alembic/versions/0002_x.py code
+  old="$(short "$MAIN")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  main_is "updated from $old"
+  [[ "$output" == *"; WARNING: main folder received 1 new migration file(s) (alembic/versions/0002_x.py), none were run. Setup:"* ]]
+}
+
+@test "24: a locked main folder is left alone with its lock" {
+  remote_repo; worktree claude/x
+  advance file two
+  before="$(at "$MAIN")"
+  echo held > "$MAIN/.git/index.lock"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  git_refused
+  [ "$(cat "$MAIN/.git/index.lock")" = held ]
+  [ "$(at "$MAIN")" = "$before" ]
+}
+
+@test "25: a bare repository has no main folder, even inside another checkout" {
+  remote_repo
+  git init -q -b main "$TEST_HOME/outer"
+  git -C "$TEST_HOME/outer" commit -q --allow-empty -m outer
+  before="$(at "$TEST_HOME/outer")"
+  git clone -q --bare "$REMOTE" "$TEST_HOME/outer/repo.git"
+  MAIN="$TEST_HOME/outer/repo.git"
+  git -C "$MAIN" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+  worktree claude/x
+  advance file two
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  main_is "left alone (not found)"
+  [ "$(at "$TEST_HOME/outer")" = "$before" ]
+}
+
+@test "38: a local base ahead of origin is not called updated" {
+  remote_repo; worktree claude/x
+  git -C "$MAIN" commit -q --allow-empty -m mine
+  before="$(at "$MAIN")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  main_is "left alone (ahead of origin/main)"
+  [ "$(at "$MAIN")" = "$before" ]
+}
+
+# Plain run, not --separate-stderr: the test must wait on the hook's stderr as a
+# harness does, or a helper holding it would go unseen.
+@test "39: a lingering ssh helper does not delay the session" {
+  remote_repo; worktree claude/x
+  advance file two
+  old="$(short "$MAIN")"
+  fake_ssh 'sleep 8 </dev/null >/dev/null & exec sh -c "$CMD"'
+  cd "$TEST_HOME"
+  INPUT="{\"cwd\": \"$WT\", \"source\": \"startup\", \"transcript_path\": \"$HOME/.claude/projects/p/x.jsonl\"}"
+  SECONDS=0
+  run bash -c 'printf "%s" "$1" | "$2"' _ "$INPUT" "$HOOK"
+  [ "$SECONDS" -lt 5 ]
+  main_is "updated from $old"
+}

@@ -135,6 +135,63 @@ reach_origin() {
   fi
 }
 
+# Move forward only. Git refuses when a local file would be overwritten, ignored
+# files included. --no-autostash is on the command line because a branch's
+# mergeOptions setting beats -c.
+ff() {
+  g -C "$1" merge --ff-only --no-overwrite-ignore --no-autostash "refs/remotes/origin/$base" >>"$ulog" 2>&1
+}
+
+# move <dir>: fast-forward it and set result to what happened. Sets moved_from
+# and moved_to when its commit changed, and returns 0 only then.
+move() {
+  moved_from="$(g -C "$1" rev-parse -q --verify HEAD 2>>"$ulog")"
+  if ! ff "$1"; then
+    result="left alone (git refused, see $ulog)"
+    return 1
+  fi
+  moved_to="$(g -C "$1" rev-parse -q --verify HEAD 2>>"$ulog")"
+  if [ "$moved_from" = "$moved_to" ]; then
+    result="left alone (ahead of origin/$base)"
+    return 1
+  fi
+  result="updated from ${moved_from:0:7}"
+}
+
+# The main folder: the parent of the shared git folder, when git agrees that it
+# is a checkout of this repository. No check for local edits, so unrelated files
+# never block. Sets result, and warning when new migration files arrived.
+update_main() {
+  local main on added count
+  warning=""
+  main="$(dirname "$common_dir")"
+  if [ "$(g -C "$main" rev-parse --absolute-git-dir 2>>"$ulog")" != "$common_dir" ] \
+    || [ "$(g -C "$main" rev-parse --is-inside-work-tree 2>>"$ulog")" != true ]; then
+    result="left alone (not found)"
+    return
+  fi
+  on="$(g -C "$main" symbolic-ref --short -q HEAD 2>>"$ulog")"
+  if [ -z "$on" ]; then
+    result="left alone (detached HEAD)"
+    return
+  fi
+  if [ "$on" != "$base" ]; then
+    result="left alone (on $on, not $base)"
+    return
+  fi
+  if [ "$(g -C "$main" rev-parse -q --verify HEAD 2>>"$ulog")" = "$tip" ]; then
+    result="already current"
+    return
+  fi
+  move "$main" || return
+  added="$(g -C "$main" diff-tree -r --no-renames --diff-filter=A --name-only "$moved_from" "$moved_to" 2>>"$ulog" \
+    | grep -E '(^"?|/)(migrations?|migrate|alembic/versions)/' | grep -vE '\.md"?$')"
+  if [ -n "$added" ]; then
+    count="$(printf '%s\n' "$added" | wc -l | tr -d ' ')"
+    warning="; WARNING: main folder received $count new migration file(s) ($(printf '%s\n' "$added" | head -n 1)), none were run"
+  fi
+}
+
 new_claude_session() {
   local home="${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}"
   [ "$(field source)" = startup ] || return 1
@@ -146,7 +203,8 @@ new_claude_session() {
 
 if new_claude_session; then
   if reach_origin; then
-    update="origin/$base is ${tip:0:7}"
+    update_main
+    update="origin/$base is ${tip:0:7}; main folder $result$warning"
   fi
 fi
 
