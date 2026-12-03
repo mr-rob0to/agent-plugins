@@ -1,8 +1,8 @@
 # worktree-setup: start every new worktree session on the latest base branch. Plan
 
 **Where this stands:** approved 2026-12-03, tasks 1 to 4, with the recommended answer to open questions 1 to 3
-/ next: Task 1, in a fresh implementation session
-/ blocked on: nothing until Task 4, where the operator signs in to a throwaway config
+/ done: Tasks 1 to 3; next: Task 4
+/ blocked on: Task 4, where the operator signs in to a throwaway config
 
 **Why a plan:** the operator asked for one, and a trust boundary moves: base-branch content now lands, and its Makefile runs, before a person reads it. That also requires the design review.
 
@@ -116,34 +116,34 @@ Worktree: <path> on <branch>|detached HEAD. Update: <update>. Setup: <setup>. Na
 
 **Files:** `hooks/session-start`, `tests/session-start.bats`, `tests/helpers/setup.bash`
 **Interfaces:** produces `limited <seconds> <command...>` (own process group, TERM at the limit, KILL two seconds later, returns the command's status); `g <git args...>` (the wrapper in Constraints); variables `base`, `tip`, `old_remote`, `local_base`, `ulog`, and `update` (empty means print no `Update:` clause). Test helpers: `remote_repo` (a bare remote plus a cloned main folder), `advance <path> <content>` (a new commit on the remote), `hook_claude <cwd> [source]` (Claude-shaped input).
-- [ ] Write tests 10 to 16 and 36 to 37 and see each fail.
-- [ ] Read `source` and `transcript_path`. Continue only when `source` is `startup` and the path passes the Claude check.
-- [ ] No `origin`: `skipped, no origin remote`.
-- [ ] Ask with `limited "$t" g ls-remote --symref origin HEAD`. Status 143 or 137 means it did not answer in time. Any other failure means it could not be reached. No `ref:` line means no default branch.
-- [ ] Record `old_remote` and `local_base` before anything moves. Fetch `origin <base>` with `--no-tags --no-recurse-submodules` under the same limit, unless `tip` equals `old_remote`. A fetch that fails or times out gives the same two messages as a failed question, and nothing moves. If `origin/<base>` still does not resolve: `skipped, no local copy of origin/<base>`.
-- [ ] Make breaks B1 to B3 and B11, paste each failure into the commit message, restore.
+- [x] Write tests 10 to 16 and 36 to 37 and see each fail.
+- [x] Read `source` and `transcript_path`. Continue only when `source` is `startup` and the path passes the Claude check.
+- [x] No `origin`: `skipped, no origin remote`.
+- [x] Ask with `limited "$t" g ls-remote --symref origin HEAD`. Status 143 or 137 means it did not answer in time. Any other failure means it could not be reached. No `ref:` line means no default branch.
+- [x] Record `old_remote` and `local_base` before anything moves. Fetch `origin <base>` with `--no-tags --no-recurse-submodules` under the same limit, unless `tip` equals `old_remote`. A fetch that fails or times out gives the same two messages as a failed question, and nothing moves. If `origin/<base>` still does not resolve: `skipped, no local copy of origin/<base>`.
+- [x] Make breaks B1 to B3 and B11, paste each failure into the commit message, restore.
 **Done when:** `cd plugins/worktree-setup && bats tests` prints `ok` for every test so far, and tests 1 to 9 are unedited.
 
 ## Task 2: fast-forward the main folder
 
 **Files:** `hooks/session-start`, `tests/session-start.bats`
 **Interfaces:** consumes Task 1's names. Produces `ff <dir>`: `g -C <dir> merge --ff-only --no-overwrite-ignore --no-autostash refs/remotes/origin/$base`, output appended to `$ulog`.
-- [ ] Write tests 17 to 25 and 38 to 39 and see each fail. They match the `main folder` clause, not the whole line.
-- [ ] Find the main folder and confirm it with git; otherwise `not found`.
-- [ ] Not on `<base>`: leave alone. Already at `tip`: `already current`. Otherwise `ff`. No status check here, so unrelated files never block.
-- [ ] After a successful move, list files added between the old and new commit that match the migration folders and do not end in `.md`, and add the warning.
-- [ ] Make breaks B4 to B8 and B12, paste each failure, restore.
+- [x] Write tests 17 to 25 and 38 to 39 and see each fail. They match the `main folder` clause, not the whole line.
+- [x] Find the main folder and confirm it with git; otherwise `not found`.
+- [x] Not on `<base>`: leave alone. Already at `tip`: `already current`. Otherwise `ff`. No status check here, so unrelated files never block.
+- [x] After a successful move, list files added between the old and new commit that match the migration folders and do not end in `.md`, and add the warning.
+- [x] Make breaks B4 to B8 and B12, paste each failure, restore.
 **Done when:** `bats tests` prints `ok` for every test so far.
 
 ## Task 3: fast-forward the worktree, then run setup
 
 **Files:** `hooks/session-start`, `tests/session-start.bats`
 **Interfaces:** consumes `ff`, `old_remote`, `local_base`, `tip`.
-- [ ] Write tests 26 to 35 and 40 and see each fail. Tests 26 to 28 assert the whole line.
-- [ ] In order: already at `tip` is `already current`; `git status --porcelain --untracked-files=normal --ignore-submodules=none` prints anything is `has edits or untracked files`; an upstream other than `origin/<base>` is `tracks <upstream>`; a commit that is neither `old_remote` nor `local_base` is `not at the base branch's last known commit`; otherwise `ff`.
-- [ ] Keep the Makefile check and `make worktree-setup` after the update, so a newly pulled target is the one that runs.
-- [ ] Make breaks B9, B10 and B13. Repeat B5 and B6 and record tests 31 and 32 failing, which proves the worktree reaches those lines.
-- [ ] Re-read the whole script top to bottom: every path still prints one line and exits 0.
+- [x] Write tests 26 to 35 and 40 and see each fail. Tests 26 to 28 assert the whole line.
+- [x] In order: already at `tip` is `already current`; `git status --porcelain --untracked-files=normal --ignore-submodules=none` prints anything is `has edits or untracked files`; an upstream other than `origin/<base>` is `tracks <upstream>`; a commit that is neither `old_remote` nor `local_base` is `not at the base branch's last known commit`; otherwise `ff`.
+- [x] Keep the Makefile check and `make worktree-setup` after the update, so a newly pulled target is the one that runs.
+- [x] Make breaks B9, B10 and B13. Repeat B5 and B6 and record tests 31 and 32 failing, which proves the worktree reaches those lines.
+- [x] Re-read the whole script top to bottom: every path still prints one line and exits 0.
 **Done when:** `bats tests` prints `ok` for tests 1 to 40; `make check PLUGIN=worktree-setup` and `make check-bash32 PLUGIN=worktree-setup` exit 0.
 
 ## Task 4: document, raise the version, run the installed build

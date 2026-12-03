@@ -192,6 +192,40 @@ update_main() {
   fi
 }
 
+# This worktree, only when it has nothing of its own: clean, following no remote
+# branch but the base, and exactly where this clone last saw the base. An older
+# commit may be there on purpose. Sets result.
+update_worktree() {
+  local head edits ref upstream=""
+  head="$(g -C "$root" rev-parse -q --verify HEAD 2>>"$ulog")"
+  if [ "$head" = "$tip" ]; then
+    result="already current"
+    return
+  fi
+  # A status that fails counts as edits.
+  if ! edits="$(g -C "$root" status --porcelain --untracked-files=normal --ignore-submodules=none 2>>"$ulog")" \
+    || [ -n "$edits" ]; then
+    result="left alone (has edits or untracked files)"
+    return
+  fi
+  ref="$(g -C "$root" symbolic-ref -q HEAD 2>>"$ulog")"
+  if [ -n "$ref" ]; then
+    upstream="$(g -C "$root" for-each-ref --format='%(upstream)' "$ref" 2>>"$ulog")"
+  fi
+  case "$upstream" in
+    ''|"refs/remotes/origin/$base") ;;
+    *)
+      upstream="${upstream#refs/heads/}"
+      result="left alone (tracks ${upstream#refs/remotes/})"
+      return ;;
+  esac
+  if [ -z "$head" ] || { [ "$head" != "$old_remote" ] && [ "$head" != "$local_base" ]; }; then
+    result="left alone (has its own commits, or is not at the base branch's last known commit)"
+    return
+  fi
+  move "$root"
+}
+
 new_claude_session() {
   local home="${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}"
   [ "$(field source)" = startup ] || return 1
@@ -204,7 +238,9 @@ new_claude_session() {
 if new_claude_session; then
   if reach_origin; then
     update_main
-    update="origin/$base is ${tip:0:7}; main folder $result$warning"
+    update="origin/$base is ${tip:0:7}; main folder $result"
+    update_worktree
+    update="$update; worktree $result$warning"
   fi
 fi
 

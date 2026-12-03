@@ -454,3 +454,153 @@ git_refused() { main_is "left alone (git refused, see $(ulog))"; }
   [ "$SECONDS" -lt 5 ]
   main_is "updated from $old"
 }
+
+# The worktree. Tests 26 to 28 assert the whole line.
+worktree_is() {  # $1 the expected result
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"; worktree $1. Setup:"* || "$output" == *"; worktree $1; WARNING:"* ]]
+}
+
+@test "26: both folders move, the branch keeps its name, and the new setup runs" {
+  remote_repo
+  makefile "$SEED" 7   # the old target fails, so a run of it would show
+  git -C "$SEED" add Makefile && git -C "$SEED" commit -q -m old-target && git -C "$SEED" push -q origin HEAD:main
+  git -C "$MAIN" pull -q
+  worktree claude/x
+  old="$(short "$MAIN")"
+  makefile "$SEED"
+  advance Makefile "$(cat "$SEED/Makefile")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  [ "$status" -eq 0 ]
+  [ "$output" = "Worktree: $WT on claude/x. Update: origin/main is $(tip7); main folder updated from $old; worktree updated from $old. Setup: ran make worktree-setup. Name the branch for the task before the first commit." ]
+  [ "$(at "$MAIN")" = "$(at "$SEED")" ]
+  [ "$(at "$WT")" = "$(at "$SEED")" ]
+  [ "$(git -C "$WT" branch --show-current)" = claude/x ]
+  setup_ran
+}
+
+@test "27: a detached worktree moves and stays detached" {
+  remote_repo; worktree detached
+  advance file two
+  old="$(short "$MAIN")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  [ "$status" -eq 0 ]
+  [ "$output" = "Worktree: $WT on detached HEAD. Update: origin/main is $(tip7); main folder updated from $old; worktree updated from $old. Setup: none declared. Name the branch for the task before the first commit." ]
+  [ "$(at "$WT")" = "$(at "$SEED")" ]
+  [ -z "$(git -C "$WT" branch --show-current)" ]
+}
+
+@test "28: nothing new is already current for both" {
+  remote_repo; worktree claude/x
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  [ "$status" -eq 0 ]
+  [ "$output" = "Worktree: $WT on claude/x. Update: origin/main is $(tip7); main folder already current; worktree already current. Setup: none declared. Name the branch for the task before the first commit." ]
+}
+
+@test "29: a worktree with an unrelated edit is left alone" {
+  remote_repo
+  advance other one
+  git -C "$MAIN" pull -q; worktree claude/x
+  advance file two
+  before="$(at "$WT")"
+  echo mine > "$WT/other"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  worktree_is "left alone (has edits or untracked files)"
+  [ "$(at "$WT")" = "$before" ]
+  [ "$(cat "$WT/other")" = mine ]
+}
+
+@test "30: an untracked file counts even when git is set to hide it" {
+  remote_repo; worktree claude/x
+  advance file two
+  before="$(at "$WT")"
+  git -C "$MAIN" config status.showUntrackedFiles no
+  echo mine > "$WT/untracked"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  worktree_is "left alone (has edits or untracked files)"
+  [ "$(at "$WT")" = "$before" ]
+}
+
+@test "31: a worktree made from a local base with its own commit is not merged" {
+  remote_repo
+  git -C "$MAIN" commit -q --allow-empty -m mine
+  worktree claude/x
+  advance file two
+  before="$(at "$WT")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  worktree_is "left alone (git refused, see $(ulog))"
+  [ "$(at "$WT")" = "$before" ]
+}
+
+@test "32: an ignored file in the worktree is not overwritten" {
+  remote_repo; worktree claude/x
+  echo .env >> "$MAIN/.git/info/exclude"
+  echo secret > "$WT/.env"
+  advance .env theirs
+  before="$(at "$WT")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  worktree_is "left alone (git refused, see $(ulog))"
+  [ "$(cat "$WT/.env")" = secret ]
+  [ "$(at "$WT")" = "$before" ]
+}
+
+@test "33: a worktree parked on an older commit is left alone" {
+  remote_repo
+  first="$(at "$MAIN")"
+  advance file two
+  git -C "$MAIN" pull -q
+  worktree detached
+  git -C "$WT" checkout -q --detach "$first"
+  advance file three
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  worktree_is "left alone (has its own commits, or is not at the base branch's last known commit)"
+  [ "$(at "$WT")" = "$first" ]
+}
+
+@test "34: a worktree that follows another remote branch is left alone" {
+  remote_repo
+  git -C "$SEED" push -q origin HEAD:release/1
+  git -C "$MAIN" fetch -q
+  WT="$TEST_HOME/wt"
+  git -C "$MAIN" worktree add -q -b release/1 "$WT" origin/release/1
+  advance file two
+  before="$(at "$WT")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  worktree_is "left alone (tracks origin/release/1)"
+  [ "$(at "$WT")" = "$before" ]
+}
+
+@test "35: the default branch comes from the remote, not from the cache" {
+  remote_repo; worktree claude/x
+  git -C "$SEED" commit -q --allow-empty -m trunk
+  git -C "$SEED" push -q origin HEAD:trunk
+  git -C "$REMOTE" symbolic-ref HEAD refs/heads/trunk
+  [ "$(git -C "$MAIN" symbolic-ref refs/remotes/origin/HEAD)" = refs/remotes/origin/main ]
+  before="$(at "$MAIN")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  main_is "left alone (on main, not trunk); worktree"
+  [[ "$output" == *"Update: origin/trunk is $(tip7);"* ]]
+  [ "$(at "$MAIN")" = "$before" ]
+}
+
+@test "40: a worktree with its own commit is left alone" {
+  remote_repo; worktree claude/x
+  git -C "$WT" commit -q --allow-empty -m mine
+  advance file two
+  before="$(at "$WT")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  worktree_is "left alone (has its own commits, or is not at the base branch's last known commit)"
+  [ "$(at "$WT")" = "$before" ]
+  [ "$(git -C "$WT" branch --show-current)" = claude/x ]
+}
