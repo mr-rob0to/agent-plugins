@@ -8,16 +8,19 @@ set -u
 
 input="$(cat 2>/dev/null || true)"
 
-# The session's directory comes from the harness on stdin. jq when present;
-# otherwise a sed that tolerates spaces around the colon. A path with an
-# escaped quote in it is beyond the sed and falls back to $PWD.
-cwd=""
-if command -v jq >/dev/null 2>&1; then
-  cwd="$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null || true)"
-else
-  cwd="$(printf '%s' "$input" | tr -d '\n' \
-    | sed -n 's/.*"cwd"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-fi
+# The fields come from the harness on stdin. jq when present; otherwise a sed
+# that tolerates spaces around the colon. A value with an escaped quote in it is
+# beyond the sed; a cwd it cannot read falls back to $PWD.
+field() {
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$input" | jq -r --arg k "$1" '.[$k] // empty' 2>/dev/null || true
+  else
+    printf '%s' "$input" | tr -d '\n' \
+      | sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
+  fi
+}
+
+cwd="$(field cwd)"
 [ -n "$cwd" ] && [ -d "$cwd" ] || cwd="$PWD"
 cd "$cwd" 2>/dev/null || exit 0
 
@@ -35,6 +38,118 @@ fi
 branch="$(git symbolic-ref --short -q HEAD 2>/dev/null || true)"
 log="$git_dir/worktree-setup.log"
 
+# The update: bring the main folder and this worktree to the remote's default
+# branch before setup runs. Only for a new Claude Code session. Claude keeps its
+# transcripts under its own folder and the path arrives on stdin, so a variable
+# inherited from another program cannot fake it.
+update=""
+ulog="$git_dir/worktree-update.log"
+base="" tip="" old_remote="" local_base=""
+
+# Every git command of the update goes through here: no hooks, no stashing, no
+# submodules, no background upkeep, and nothing that can ask for a password.
+# The settings stay inside the call, so setup never sees them.
+ssh_command=ssh
+g() {
+  GIT_TERMINAL_PROMPT=0 GIT_ASKPASS='' SSH_ASKPASS='' GCM_INTERACTIVE=never \
+    GIT_SSH_COMMAND="$ssh_command -o BatchMode=yes" \
+    git -c core.hooksPath=/dev/null -c merge.autoStash=false \
+      -c submodule.recurse=false -c gc.auto=0 -c maintenance.auto=false "$@"
+}
+
+# limited <seconds> <command...>: run it in its own process group, TERM the
+# group at the limit and KILL what is left two seconds later. Returns the
+# command's status, 143 or 137 when the limit ended it. Stock macOS has no
+# timeout command. After a limit it waits for the KILL, so nothing it started
+# can still be writing when it returns.
+limited() {
+  local secs="$1" pid watcher status
+  shift
+  set -m
+  "$@" </dev/null &
+  pid=$!
+  ( sleep "$secs"; kill -TERM -- "-$pid"; sleep 2; kill -KILL -- "-$pid" ) 2>/dev/null &
+  watcher=$!
+  set +m
+  wait "$pid"
+  status=$?
+  case "$status" in
+    143|137) ;;
+    *) kill -TERM -- "-$watcher" 2>/dev/null ;;
+  esac
+  wait "$watcher" 2>/dev/null
+  return "$status"
+}
+
+# Why a network call gave nothing, from its exit status.
+unreached() {
+  case "$1" in
+    143|137) update="skipped, origin did not answer within ${limit}s" ;;
+    *) update="skipped, could not reach origin, see $ulog" ;;
+  esac
+}
+
+# Asks origin for its default branch and fetches it. Sets base, tip, old_remote
+# and local_base and returns 0, or sets update to the reason and returns 1.
+reach_origin() {
+  local answer status
+  limit="${WORKTREE_UPDATE_TIMEOUT:-15}"
+  case "$limit" in *[!0-9]*) limit=15 ;; esac
+  : >"$ulog"
+  if ! g remote get-url origin >/dev/null 2>>"$ulog"; then
+    update="skipped, no origin remote"
+    return 1
+  fi
+  ssh_command="${GIT_SSH_COMMAND:-$(g config --get core.sshCommand 2>>"$ulog")}"
+  ssh_command="${ssh_command:-ssh}"
+
+  # The local origin/HEAD is not used: it stays as it was when the remote's
+  # default branch changes.
+  answer="$(limited "$limit" g ls-remote --symref origin HEAD 2>>"$ulog")"
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    unreached "$status"
+    return 1
+  fi
+  base="$(printf '%s\n' "$answer" | awk '$1 == "ref:" && $3 == "HEAD" && sub(/^refs\/heads\//, "", $2) { print $2; exit }')"
+  tip="$(printf '%s\n' "$answer" | awk '$2 == "HEAD" { print $1; exit }')"
+  if [ -z "$base" ] || [ -z "$tip" ]; then
+    update="skipped, origin has no default branch"
+    return 1
+  fi
+
+  old_remote="$(g rev-parse -q --verify "refs/remotes/origin/$base" 2>>"$ulog")"
+  local_base="$(g rev-parse -q --verify "refs/heads/$base" 2>>"$ulog")"
+  if [ "$tip" != "$old_remote" ]; then
+    limited "$limit" g fetch --no-tags --no-recurse-submodules origin "refs/heads/$base" >>"$ulog" 2>&1
+    status=$?
+    if [ "$status" -ne 0 ]; then
+      unreached "$status"
+      return 1
+    fi
+  fi
+  tip="$(g rev-parse -q --verify "refs/remotes/origin/$base" 2>>"$ulog")"
+  if [ -z "$tip" ]; then
+    update="skipped, no local copy of origin/$base"
+    return 1
+  fi
+}
+
+new_claude_session() {
+  local home="${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}"
+  [ "$(field source)" = startup ] || return 1
+  case "$(field transcript_path)" in
+    "${home%/}/projects/"*) ;;
+    *) return 1 ;;
+  esac
+}
+
+if new_claude_session; then
+  if reach_origin; then
+    update="origin/$base is ${tip:0:7}"
+  fi
+fi
+
 setup="none declared"
 if [ -f "$root/Makefile" ] && grep -q '^worktree-setup:' "$root/Makefile"; then
   if (cd "$root" && WORKTREE_MAIN="$(dirname "$common_dir")" WORKTREE_PATH="$root" \
@@ -45,5 +160,5 @@ if [ -f "$root/Makefile" ] && grep -q '^worktree-setup:' "$root/Makefile"; then
   fi
 fi
 
-echo "Worktree: $root on ${branch:-detached HEAD}. Setup: $setup. Name the branch for the task before the first commit."
+echo "Worktree: $root on ${branch:-detached HEAD}.${update:+ Update: $update.} Setup: $setup. Name the branch for the task before the first commit."
 exit 0
