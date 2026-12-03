@@ -113,15 +113,25 @@ reach_origin() {
   fi
   base="$(printf '%s\n' "$answer" | awk '$1 == "ref:" && $3 == "HEAD" && sub(/^refs\/heads\//, "", $2) { print $2; exit }')"
   tip="$(printf '%s\n' "$answer" | awk '$2 == "HEAD" { print $1; exit }')"
-  if [ -z "$base" ] || [ -z "$tip" ]; then
+  # git does not check the name the server sent. One with a colon in it would
+  # make the fetch below write some other branch here.
+  if [ -z "$base" ] || [ -z "$tip" ] || ! g check-ref-format "refs/heads/$base" 2>>"$ulog"; then
     update="skipped, origin has no default branch"
     return 1
   fi
 
   old_remote="$(g rev-parse -q --verify "refs/remotes/origin/$base" 2>>"$ulog")"
   local_base="$(g rev-parse -q --verify "refs/heads/$base" 2>>"$ulog")"
+  # Only a clone that keeps origin's branches under refs/remotes/origin, and the
+  # fetch names that place itself: a mirror's own mapping overwrites local branches.
+  if ! g config --get-all remote.origin.fetch 2>>"$ulog" | sed 's/^+//' \
+    | grep -qxF -e 'refs/heads/*:refs/remotes/origin/*' -e "refs/heads/$base:refs/remotes/origin/$base"; then
+    update="skipped, no local copy of origin/$base"
+    return 1
+  fi
   if [ "$tip" != "$old_remote" ]; then
-    limited "$limit" g fetch --no-tags --no-recurse-submodules origin "refs/heads/$base" >>"$ulog" 2>&1
+    limited "$limit" g fetch --no-tags --no-recurse-submodules --refmap= origin \
+      "+refs/heads/$base:refs/remotes/origin/$base" >>"$ulog" 2>&1
     status=$?
     if [ "$status" -ne 0 ]; then
       unreached "$status"
@@ -136,10 +146,10 @@ reach_origin() {
 }
 
 # Move forward only. Git refuses when a local file would be overwritten, ignored
-# files included. --no-autostash is on the command line because a branch's
-# mergeOptions setting beats -c.
+# files included. --no-autostash and --no-squash are on the command line because a
+# branch's mergeOptions setting beats -c.
 ff() {
-  g -C "$1" merge --ff-only --no-overwrite-ignore --no-autostash "refs/remotes/origin/$base" >>"$ulog" 2>&1
+  g -C "$1" merge --ff-only --no-overwrite-ignore --no-autostash --no-squash "refs/remotes/origin/$base" >>"$ulog" 2>&1
 }
 
 # move <dir>: fast-forward it and set result to what happened. Sets moved_from
@@ -162,7 +172,7 @@ move() {
 # is a checkout of this repository. No check for local edits, so unrelated files
 # never block. Sets result, and warning when new migration files arrived.
 update_main() {
-  local main on added count
+  local main on added count first
   warning=""
   main="$(dirname "$common_dir")"
   if [ "$(g -C "$main" rev-parse --absolute-git-dir 2>>"$ulog")" != "$common_dir" ] \
@@ -185,10 +195,12 @@ update_main() {
   fi
   move "$main" || return
   added="$(g -C "$main" diff-tree -r --no-renames --diff-filter=A --name-only "$moved_from" "$moved_to" 2>>"$ulog" \
-    | grep -E '(^"?|/)(migrations?|migrate|alembic/versions)/' | grep -vE '\.md"?$')"
+    | grep -iE '(^"?|/)(migrations?|migrate|alembic/versions)/' | grep -viE '\.md"?$')"
   if [ -n "$added" ]; then
     count="$(printf '%s\n' "$added" | wc -l | tr -d ' ')"
-    warning="; WARNING: main folder received $count new migration file(s) ($(printf '%s\n' "$added" | head -n 1)), none were run"
+    # The path goes into the agent's context, so it cannot carry a sentence.
+    first="$(printf '%s\n' "$added" | head -n 1 | LC_ALL=C tr -c 'A-Za-z0-9._/\n-' '?' | cut -c1-120)"
+    warning="; WARNING: main folder received $count new migration file(s) ($first), none were run"
   fi
 }
 
@@ -200,6 +212,11 @@ update_worktree() {
   head="$(g -C "$root" rev-parse -q --verify HEAD 2>>"$ulog")"
   if [ "$head" = "$tip" ]; then
     result="already current"
+    return
+  fi
+  # A paused rebase, am or bisect can sit on a clean commit that is the base.
+  if [ -e "$git_dir/rebase-merge" ] || [ -e "$git_dir/rebase-apply" ] || [ -e "$git_dir/BISECT_START" ]; then
+    result="left alone (is in the middle of a rebase, am or bisect)"
     return
   fi
   # A status that fails counts as edits.

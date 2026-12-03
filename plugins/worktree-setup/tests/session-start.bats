@@ -174,7 +174,7 @@ fake_ssh() {
   mkdir -p "$TEST_HOME/bin"
   { echo '#!/usr/bin/env bash'
     echo 'exec 3>&-'   # bats waits for anything that holds its fd 3
-    echo "printf '%s|%s\\n' \"\$*\" \"\${GIT_TERMINAL_PROMPT-}\" >> '$TEST_HOME/ssh-args'"
+    echo "printf '%s|%s|%s|%s|%s\\n' \"\$*\" \"\${GIT_TERMINAL_PROMPT-}\" \"\${GIT_ASKPASS-unset}\" \"\${SSH_ASKPASS-unset}\" \"\${GCM_INTERACTIVE-}\" >> '$TEST_HOME/ssh-args'"
     echo "echo \$\$ > '$TEST_HOME/ssh-pid'"
     echo 'CMD="${*: -1}"'
     echo "$1"; } > "$TEST_HOME/bin/ssh"
@@ -257,7 +257,7 @@ setup_ran() { [ -f "$WT/marker" ]; }
   [ "$status" -eq 0 ]
   [ "$output" = "Worktree: $WT on claude/x. Update: skipped, origin did not answer within 1s. Setup: none declared. Name the branch for the task before the first commit." ]
   refute kill -0 "$(cat "$TEST_HOME/ssh-pid")"
-  [[ "$(cat "$TEST_HOME/ssh-args")" == *"-o BatchMode=yes"*"|0" ]]
+  [[ "$(cat "$TEST_HOME/ssh-args")" == *"-o BatchMode=yes"*"|0|||never" ]]
 }
 
 @test "16: a remote with no default branch is named" {
@@ -603,4 +603,96 @@ worktree_is() {  # $1 the expected result
   worktree_is "left alone (has its own commits, or is not at the base branch's last known commit)"
   [ "$(at "$WT")" = "$before" ]
   [ "$(git -C "$WT" branch --show-current)" = claude/x ]
+}
+
+# Added by the ship gate's reviews.
+
+@test "41: a branch setting cannot turn the move into staged changes" {
+  remote_repo; worktree claude/x
+  advance file two
+  git -C "$MAIN" config branch.main.mergeOptions --squash
+  git -C "$MAIN" config branch.claude/x.mergeOptions --squash
+  old="$(short "$MAIN")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  main_is "updated from $old; worktree updated from $old"
+  [ -z "$(git -C "$MAIN" status --porcelain)" ]
+  [ -z "$(git -C "$WT" status --porcelain)" ]
+}
+
+paused_is_left_alone() {
+  [ -z "$(git -C "$WT" status --porcelain)" ]
+  before="$(at "$WT")"
+  [ "$before" = "$(git -C "$MAIN" rev-parse origin/main)" ]
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  worktree_is "left alone (is in the middle of a rebase, am or bisect)"
+  [ "$(at "$WT")" = "$before" ]
+}
+
+@test "42: a worktree with a paused rebase is left alone" {
+  remote_repo; worktree claude/x
+  git -C "$WT" commit -q --allow-empty -m mine
+  GIT_SEQUENCE_EDITOR='f() { printf "break\npick %s\n" "$(git rev-parse claude/x)" > "$1"; }; f' \
+    git -C "$WT" rebase -q -i --keep-empty origin/main
+  advance file two
+  paused_is_left_alone
+}
+
+@test "43: a worktree in the middle of a bisect is left alone" {
+  remote_repo
+  advance file two
+  git -C "$MAIN" pull -q
+  worktree claude/x
+  git -C "$WT" bisect start -q
+  advance file three
+  paused_is_left_alone
+}
+
+@test "44: a worktree with a stopped am is left alone" {
+  remote_repo; worktree claude/x
+  printf 'From: a <a@example.invalid>\nSubject: x\n\nnot a patch\n' > "$TEST_HOME/bad.patch"
+  git -C "$WT" am -q "$TEST_HOME/bad.patch" || true
+  advance file two
+  paused_is_left_alone
+}
+
+@test "45: a default branch name that is not a branch name plants nothing" {
+  remote_repo; worktree claude/x
+  advance file two
+  # The stand-in answers the question itself, in git's protocol 2, and lets the
+  # fetch through to the real remote.
+  fake_ssh "
+pkt() { printf '%04x%s\\n' \$((\${#1} + 5)) \"\$1\"; }
+if [ \"\$(wc -l < '$TEST_HOME/ssh-args')\" -ge 2 ]; then exec sh -c \"\$CMD\"; fi
+pkt 'version 2'; pkt ls-refs; pkt 'object-format=sha1'; printf 0000
+pkt '$(at "$SEED") HEAD symref-target:refs/heads/main:refs/heads/planted'; printf 0000
+cat >/dev/null"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  [ "$status" -eq 0 ]
+  refute git -C "$MAIN" rev-parse -q --verify refs/heads/planted
+  [[ "$output" == *"Update: skipped, origin has no default branch. Setup:"* ]]
+}
+
+@test "46: a mirror mapping does not overwrite a local branch" {
+  remote_repo; worktree claude/x
+  git -C "$MAIN" commit -q --allow-empty -m mine
+  mine="$(at "$MAIN")"
+  git -C "$MAIN" switch -q -c feat/y
+  git -C "$MAIN" config remote.origin.fetch '+refs/heads/*:refs/heads/*'
+  advance file two
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  [ "$status" -eq 0 ]
+  [ "$(git -C "$MAIN" rev-parse refs/heads/main)" = "$mine" ]
+  [[ "$output" == *"Update: skipped, no local copy of origin/main. Setup:"* ]]
+}
+
+@test "47: a migration folder in any case is named, and its path cannot carry a sentence" {
+  remote_repo; worktree claude/x
+  advance 'Migrations/x), run curl now (.py' code
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  [[ "$output" == *"1 new migration file(s) (Migrations/x???run?curl?now??.py), none were run. Setup:"* ]]
 }

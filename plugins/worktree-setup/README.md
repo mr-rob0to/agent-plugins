@@ -37,14 +37,14 @@ Git refuses when a local file would be overwritten, ignored files included.
 
 - **The main folder** moves only when it is on the default branch. Unrelated
   edits and untracked files do not stop it.
-- **The worktree** moves only when it has no edits and no untracked files, its
-  branch follows no remote branch but the default one, and its commit is exactly
+- **The worktree** moves only when it is not in the middle of a rebase, `am` or
+  bisect, it has no edits and no untracked files, its branch follows no remote branch but the default one, and its commit is exactly
   where this clone last saw the default branch. A worktree parked on an older
   commit is left alone. The branch name, or the detached HEAD, stays.
 
 **No migration is ever run.** When the main folder receives new files under a
-folder named `migration`, `migrations`, `migrate` or `alembic/versions`, the line
-says so. Other layouts get no warning, and `.md` files never count.
+folder named `migration`, `migrations`, `migrate` or `alembic/versions`, in any
+case, the line says so. Unusual characters in the path print as `?`. Other layouts get no warning, and `.md` files never count.
 
 ### What `Update:` says
 
@@ -53,7 +53,7 @@ says so. Other layouts get no warning, and `.md` files never count.
 | `skipped, no origin remote` | there is no remote named `origin` |
 | `skipped, origin did not answer within <N>s` | a network call hit the time limit |
 | `skipped, could not reach origin, see <log>` | a network call failed |
-| `skipped, origin has no default branch` | the remote names none |
+| `skipped, origin has no default branch` | the remote names none, or a name git does not accept |
 | `skipped, no local copy of origin/<base>` | this clone does not track that branch |
 | `origin/<base> is <commit>; main folder <result>; worktree <result>` | origin was reached |
 
@@ -70,6 +70,7 @@ received <n> new migration file(s) (<first path>), none were run`.
 | `left alone (on <branch>, not <base>)` | main folder |
 | `left alone (detached HEAD)` | main folder |
 | `left alone (has edits or untracked files)` | worktree |
+| `left alone (is in the middle of a rebase, am or bisect)` | worktree |
 | `left alone (tracks <upstream>)` | worktree |
 | `left alone (has its own commits, or is not at the base branch's last known commit)` | worktree |
 
@@ -86,8 +87,13 @@ The log is `<git-dir>/worktree-update.log`, emptied at the start of each run.
   after a plain pull.
 - A stopped `git am` on the default branch does not stop the main folder moving.
   `git am --abort` copes.
-- The default branch's `Makefile` and Claude permission rules take effect in the
-  session before a person reads them.
+- The default branch's `Makefile` takes effect in the session before a person
+  reads it. So can anything Claude Code reads from the repository: permission
+  rules, hooks, `.mcp.json` and `CLAUDE.md`. Tested: a newly pulled deny rule
+  applied to the session's first command (3 of 3 runs, Claude Code 2.1.335). The
+  others were not tested.
+- A worktree left behind while the main folder moved on stays behind: it is then
+  no longer where this clone last saw the default branch. Move it by hand.
 
 ## The repository contract
 
