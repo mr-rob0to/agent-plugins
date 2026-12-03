@@ -39,8 +39,8 @@ is named `ship`.
 
 **`worktree-setup`** installs the same way, in either harness:
 `claude plugin install worktree-setup@mr-rob0to` or
-`codex plugin add worktree-setup@mr-rob0to`. Codex asks you to trust its hook
-once. It has no skill to copy into other harnesses.
+`codex plugin add worktree-setup@mr-rob0to`. Codex asks you to trust its hook,
+and asks again after every update of the plugin. It has no skill to copy into other harnesses.
 
 **`release-radar`** is Claude Code only:
 `claude plugin install release-radar@mr-rob0to`, then type `/releases`.
