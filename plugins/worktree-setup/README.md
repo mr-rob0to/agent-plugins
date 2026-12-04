@@ -70,7 +70,7 @@ received <n> new migration file(s) (<first path>), none were run`.
 | `left alone (on <branch>, not <base>)` | main folder |
 | `left alone (detached HEAD)` | main folder |
 | `left alone (has edits or untracked files)` | worktree |
-| `left alone (is in the middle of a rebase, am or bisect)` | worktree |
+| `left alone (is in the middle of a rebase, am, bisect or revert)` | worktree |
 | `left alone (tracks <upstream>)` | worktree |
 | `left alone (has its own commits, or is not at the base branch's last known commit)` | worktree |
 

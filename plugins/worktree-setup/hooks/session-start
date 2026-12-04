@@ -53,7 +53,7 @@ ssh_command=ssh
 g() {
   GIT_TERMINAL_PROMPT=0 GIT_ASKPASS='' SSH_ASKPASS='' GCM_INTERACTIVE=never \
     GIT_SSH_COMMAND="$ssh_command -o BatchMode=yes" \
-    git -c core.hooksPath=/dev/null -c merge.autoStash=false \
+    git -c core.hooksPath=/dev/null -c merge.autoStash=false -c pull.twohead=ort \
       -c submodule.recurse=false -c gc.auto=0 -c maintenance.auto=false "$@"
 }
 
@@ -115,6 +115,11 @@ reach_origin() {
   tip="$(printf '%s\n' "$answer" | awk '$2 == "HEAD" { print $1; exit }')"
   # git does not check the name the server sent. One with a colon in it would
   # make the fetch below write some other branch here.
+  # The name is printed to the agent, so it may only be a plain branch name.
+  case "$base" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-]*) base="" ;;
+  esac
+  [ "${#base}" -le 100 ] || base=""
   if [ -z "$base" ] || [ -z "$tip" ] || ! g check-ref-format "refs/heads/$base" 2>>"$ulog"; then
     update="skipped, origin has no default branch"
     return 1
@@ -146,10 +151,21 @@ reach_origin() {
 }
 
 # Move forward only. Git refuses when a local file would be overwritten, ignored
-# files included. --no-autostash and --no-squash are on the command line because a
-# branch's mergeOptions setting beats -c.
+# files included. The branch's own mergeOptions setting is emptied, because a
+# strategy named there can make a merge commit even with --ff-only. It goes
+# through the environment, since a branch name may hold characters -c cannot.
 ff() {
-  g -C "$1" merge --ff-only --no-overwrite-ignore --no-autostash --no-squash "refs/remotes/origin/$base" >>"$ulog" 2>&1
+  local on n
+  on="$(g -C "$1" symbolic-ref --short -q HEAD 2>>"$ulog")"
+  n="${GIT_CONFIG_COUNT:-0}"
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  (
+    if [ -n "$on" ]; then
+      export "GIT_CONFIG_KEY_$n=branch.$on.mergeoptions" "GIT_CONFIG_VALUE_$n="
+      export GIT_CONFIG_COUNT=$((n + 1))
+    fi
+    g -C "$1" merge --ff-only --no-overwrite-ignore --no-autostash "refs/remotes/origin/$base"
+  ) >>"$ulog" 2>&1
 }
 
 # move <dir>: fast-forward it and set result to what happened. Sets moved_from
@@ -214,9 +230,10 @@ update_worktree() {
     result="already current"
     return
   fi
-  # A paused rebase, am or bisect can sit on a clean commit that is the base.
-  if [ -e "$git_dir/rebase-merge" ] || [ -e "$git_dir/rebase-apply" ] || [ -e "$git_dir/BISECT_START" ]; then
-    result="left alone (is in the middle of a rebase, am or bisect)"
+  # A paused rebase, am, bisect or revert can sit on a clean commit that is the base.
+  if [ -e "$git_dir/rebase-merge" ] || [ -e "$git_dir/rebase-apply" ] || [ -e "$git_dir/BISECT_START" ] \
+    || [ -e "$git_dir/REVERT_HEAD" ] || [ -e "$git_dir/sequencer" ]; then
+    result="left alone (is in the middle of a rebase, am, bisect or revert)"
     return
   fi
   # A status that fails counts as edits.

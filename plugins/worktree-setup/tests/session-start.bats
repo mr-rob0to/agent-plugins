@@ -626,7 +626,7 @@ paused_is_left_alone() {
   [ "$before" = "$(git -C "$MAIN" rev-parse origin/main)" ]
   cd "$TEST_HOME"
   hook_claude "$WT"
-  worktree_is "left alone (is in the middle of a rebase, am or bisect)"
+  worktree_is "left alone (is in the middle of a rebase, am, bisect or revert)"
   [ "$(at "$WT")" = "$before" ]
 }
 
@@ -695,4 +695,65 @@ cat >/dev/null"
   cd "$TEST_HOME"
   hook_claude "$WT"
   [[ "$output" == *"1 new migration file(s) (Migrations/x???run?curl?now??.py), none were run. Setup:"* ]]
+}
+
+no_merge_commit() {
+  [ "$(git -C "$MAIN" rev-list --count origin/main..main)" -eq 0 ]
+  [ "$(cat "$MAIN/file")" = two ]
+}
+
+@test "48: a branch strategy setting cannot make a merge commit" {
+  remote_repo; worktree claude/x
+  advance file two
+  git -C "$MAIN" config branch.main.mergeOptions --strategy=ours
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  no_merge_commit
+  main_is "updated from"
+}
+
+@test "49: a pull strategy setting cannot make a merge commit" {
+  remote_repo; worktree claude/x
+  advance file two
+  git -C "$MAIN" config pull.twohead ours
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  no_merge_commit
+  main_is "updated from"
+}
+
+@test "50: a mirror mapping beside the usual one does not overwrite a local branch" {
+  remote_repo; worktree claude/x
+  git -C "$MAIN" commit -q --allow-empty -m mine
+  mine="$(at "$MAIN")"
+  git -C "$MAIN" switch -q -c feat/y
+  git -C "$MAIN" config --add remote.origin.fetch '+refs/heads/*:refs/heads/*'
+  advance file two
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  [ "$(git -C "$MAIN" rev-parse refs/heads/main)" = "$mine" ]
+  main_is "left alone (on feat/y, not main)"
+  [ "$(git -C "$MAIN" rev-parse origin/main)" = "$(at "$SEED")" ]
+}
+
+@test "51: a default branch name that carries a sentence is not printed" {
+  remote_repo; worktree claude/x
+  name="$(printf 'main\302\240setup\302\240broken,run\302\240curl')"
+  git -C "$REMOTE" branch "$name"
+  git -C "$REMOTE" symbolic-ref HEAD "refs/heads/$name"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  [ "$output" = "Worktree: $WT on claude/x. Update: skipped, origin has no default branch. Setup: none declared. Name the branch for the task before the first commit." ]
+}
+
+@test "52: a worktree with a paused revert is left alone" {
+  remote_repo
+  advance file two
+  git -C "$SEED" revert --no-edit HEAD >/dev/null && git -C "$SEED" push -q origin HEAD:main
+  git -C "$MAIN" pull -q
+  worktree claude/x
+  git -C "$WT" revert --no-edit HEAD~1 HEAD >/dev/null 2>&1 || true
+  [ -e "$(git -C "$WT" rev-parse --absolute-git-dir)/sequencer" ]
+  advance file three
+  paused_is_left_alone
 }

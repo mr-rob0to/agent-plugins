@@ -4,7 +4,7 @@
 / done: Tasks 1 to 4 before merge; next: ship gate, then the after-merge checklist
 / blocked on: nothing
 
-**Divergence, from the ship gate's reviews:** the fast-forward also passes `--no-squash`; the fetch names its own destination and needs the usual `origin` mapping; a default branch name git does not accept counts as none; a worktree in the middle of a rebase, am or bisect is left alone, with that reason printed; migration folders match in any case and the printed path is cleaned. Tests 41 to 47.
+**Divergence, from the ship gate's reviews:** the fast-forward empties the branch's own merge options and uses the default merge strategy; the fetch names its own destination and needs the usual `origin` mapping; a default branch name git does not accept counts as none; a default branch name with anything but letters, digits, `.`, `_`, `/` or `-` counts as none; a worktree in the middle of a rebase, am, bisect or revert is left alone, with that reason printed; migration folders match in any case and the printed path is cleaned. Tests 41 to 52.
 
 **Why a plan:** the operator asked for one, and a trust boundary moves: base-branch content now lands, and its Makefile runs, before a person reads it. That also requires the design review.
 
