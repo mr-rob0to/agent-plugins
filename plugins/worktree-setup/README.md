@@ -37,8 +37,8 @@ Git refuses when a local file would be overwritten, ignored files included.
 
 - **The main folder** moves only when it is on the default branch. Unrelated
   edits and untracked files do not stop it.
-- **The worktree** moves only when it is not in the middle of a rebase, `am` or
-  bisect, it has no edits and no untracked files, its branch follows no remote branch but the default one, and its commit is exactly
+- **The worktree** moves only when it is not in the middle of a rebase, `am`,
+  bisect or revert, it has no edits and no untracked files, its branch follows no remote branch but the default one, and its commit is exactly
   where this clone last saw the default branch. A worktree parked on an older
   commit is left alone. The branch name, or the detached HEAD, stays.
 
@@ -54,8 +54,8 @@ case, the line says so. Unusual characters in the path print as `?`. Other layou
 | `skipped, origin did not answer within <N>s` | a network call hit the time limit |
 | `skipped, could not reach origin, see <log>` | a network call failed |
 | `skipped, origin has no default branch` | the remote names none, or a name git does not accept |
-| `skipped, no local copy of origin/<base>` | this clone does not track that branch |
-| `origin/<base> is <commit>; main folder <result>; worktree <result>` | origin was reached |
+| `skipped, no local copy of origin's default branch` | this clone does not track that branch |
+| `origin's default branch is <commit>; main folder <result>; worktree <result>` | origin was reached. The branch's name is not printed, because the remote chooses it |
 
 When new migration files arrived, the last one ends with `; WARNING: main folder
 received <n> new migration file(s) (<first path>), none were run`.
@@ -64,10 +64,10 @@ received <n> new migration file(s) (<first path>), none were run`.
 |---|---|
 | `updated from <commit>` | both |
 | `already current` | both |
-| `left alone (ahead of origin/<base>)` | both |
+| `left alone (ahead of origin's default branch)` | both |
 | `left alone (git refused, see <log>)` | both |
 | `left alone (not found)` | main folder: a bare repository has none |
-| `left alone (on <branch>, not <base>)` | main folder |
+| `left alone (on <branch>, not the default branch)` | main folder |
 | `left alone (detached HEAD)` | main folder |
 | `left alone (has edits or untracked files)` | worktree |
 | `left alone (is in the middle of a rebase, am, bisect or revert)` | worktree |

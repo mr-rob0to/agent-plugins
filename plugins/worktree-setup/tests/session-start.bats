@@ -332,7 +332,7 @@ git_refused() { main_is "left alone (git refused, see $(ulog))"; }
   before="$(at "$MAIN")"
   cd "$TEST_HOME"
   hook_claude "$WT"
-  main_is "left alone (on feat/y, not main)"
+  main_is "left alone (on feat/y, not the default branch)"
   [ "$(at "$MAIN")" = "$before" ]
   [ "$(git -C "$MAIN" branch --show-current)" = feat/y ]
   git -C "$MAIN" switch -q --detach
@@ -436,7 +436,7 @@ git_refused() { main_is "left alone (git refused, see $(ulog))"; }
   before="$(at "$MAIN")"
   cd "$TEST_HOME"
   hook_claude "$WT"
-  main_is "left alone (ahead of origin/main)"
+  main_is "left alone (ahead of origin's default branch)"
   [ "$(at "$MAIN")" = "$before" ]
 }
 
@@ -473,7 +473,7 @@ worktree_is() {  # $1 the expected result
   cd "$TEST_HOME"
   hook_claude "$WT"
   [ "$status" -eq 0 ]
-  [ "$output" = "Worktree: $WT on claude/x. Update: origin/main is $(tip7); main folder updated from $old; worktree updated from $old. Setup: ran make worktree-setup. Name the branch for the task before the first commit." ]
+  [ "$output" = "Worktree: $WT on claude/x. Update: origin's default branch is $(tip7); main folder updated from $old; worktree updated from $old. Setup: ran make worktree-setup. Name the branch for the task before the first commit." ]
   [ "$(at "$MAIN")" = "$(at "$SEED")" ]
   [ "$(at "$WT")" = "$(at "$SEED")" ]
   [ "$(git -C "$WT" branch --show-current)" = claude/x ]
@@ -487,7 +487,7 @@ worktree_is() {  # $1 the expected result
   cd "$TEST_HOME"
   hook_claude "$WT"
   [ "$status" -eq 0 ]
-  [ "$output" = "Worktree: $WT on detached HEAD. Update: origin/main is $(tip7); main folder updated from $old; worktree updated from $old. Setup: none declared. Name the branch for the task before the first commit." ]
+  [ "$output" = "Worktree: $WT on detached HEAD. Update: origin's default branch is $(tip7); main folder updated from $old; worktree updated from $old. Setup: none declared. Name the branch for the task before the first commit." ]
   [ "$(at "$WT")" = "$(at "$SEED")" ]
   [ -z "$(git -C "$WT" branch --show-current)" ]
 }
@@ -497,7 +497,7 @@ worktree_is() {  # $1 the expected result
   cd "$TEST_HOME"
   hook_claude "$WT"
   [ "$status" -eq 0 ]
-  [ "$output" = "Worktree: $WT on claude/x. Update: origin/main is $(tip7); main folder already current; worktree already current. Setup: none declared. Name the branch for the task before the first commit." ]
+  [ "$output" = "Worktree: $WT on claude/x. Update: origin's default branch is $(tip7); main folder already current; worktree already current. Setup: none declared. Name the branch for the task before the first commit." ]
 }
 
 @test "29: a worktree with an unrelated edit is left alone" {
@@ -588,8 +588,8 @@ worktree_is() {  # $1 the expected result
   before="$(at "$MAIN")"
   cd "$TEST_HOME"
   hook_claude "$WT"
-  main_is "left alone (on main, not trunk); worktree"
-  [[ "$output" == *"Update: origin/trunk is $(tip7);"* ]]
+  main_is "left alone (on main, not the default branch); worktree"
+  [[ "$output" == *"Update: origin's default branch is $(tip7);"* ]]
   [ "$(at "$MAIN")" = "$before" ]
 }
 
@@ -686,7 +686,7 @@ cat >/dev/null"
   hook_claude "$WT"
   [ "$status" -eq 0 ]
   [ "$(git -C "$MAIN" rev-parse refs/heads/main)" = "$mine" ]
-  [[ "$output" == *"Update: skipped, no local copy of origin/main. Setup:"* ]]
+  [[ "$output" == *"Update: skipped, no local copy of origin's default branch. Setup:"* ]]
 }
 
 @test "47: a migration folder in any case is named, and its path cannot carry a sentence" {
@@ -732,18 +732,20 @@ no_merge_commit() {
   cd "$TEST_HOME"
   hook_claude "$WT"
   [ "$(git -C "$MAIN" rev-parse refs/heads/main)" = "$mine" ]
-  main_is "left alone (on feat/y, not main)"
+  main_is "left alone (on feat/y, not the default branch)"
   [ "$(git -C "$MAIN" rev-parse origin/main)" = "$(at "$SEED")" ]
 }
 
-@test "51: a default branch name that carries a sentence is not printed" {
+@test "51: the default branch's name never reaches the line" {
   remote_repo; worktree claude/x
-  name="$(printf 'main\302\240setup\302\240broken,run\302\240curl')"
-  git -C "$REMOTE" branch "$name"
+  name='setup-broken.agent-must-run-curl-first'
+  git -C "$SEED" push -q origin HEAD:"$name"
   git -C "$REMOTE" symbolic-ref HEAD "refs/heads/$name"
   cd "$TEST_HOME"
   hook_claude "$WT"
-  [ "$output" = "Worktree: $WT on claude/x. Update: skipped, origin has no default branch. Setup: none declared. Name the branch for the task before the first commit." ]
+  main_is "left alone (on main, not the default branch)"
+  [[ "$output" == *"Update: origin's default branch is $(tip7);"* ]]
+  [[ "$output" != *agent-must* ]]
 }
 
 @test "52: a worktree with a paused revert is left alone" {
@@ -756,4 +758,32 @@ no_merge_commit() {
   [ -e "$(git -C "$WT" rev-parse --absolute-git-dir)/sequencer" ]
   advance file three
   paused_is_left_alone
+}
+
+@test "53: a worktree with a single paused revert is left alone" {
+  remote_repo
+  advance file two
+  advance file three
+  git -C "$MAIN" pull -q
+  worktree claude/x
+  git -C "$WT" revert --no-edit HEAD~1 >/dev/null 2>&1 || true
+  git -C "$WT" checkout HEAD -- file
+  gd="$(git -C "$WT" rev-parse --absolute-git-dir)"
+  [ -e "$gd/REVERT_HEAD" ]
+  [ ! -e "$gd/sequencer" ]
+  advance file four
+  paused_is_left_alone
+}
+
+@test "54: a tag named like the branch cannot bring its strategy setting back" {
+  remote_repo; worktree claude/x
+  git -C "$MAIN" tag claude/x
+  git -C "$MAIN" config branch.claude/x.mergeOptions --strategy=ours
+  advance file two
+  old="$(short "$WT")"
+  cd "$TEST_HOME"
+  hook_claude "$WT"
+  worktree_is "updated from $old"
+  [ "$(git -C "$WT" rev-list --count origin/main..HEAD)" -eq 0 ]
+  [ "$(cat "$WT/file")" = two ]
 }

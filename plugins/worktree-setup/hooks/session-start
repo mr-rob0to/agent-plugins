@@ -41,7 +41,8 @@ log="$git_dir/worktree-setup.log"
 # The update: bring the main folder and this worktree to the remote's default
 # branch before setup runs. Only for a new Claude Code session. Claude keeps its
 # transcripts under its own folder and the path arrives on stdin, so a variable
-# inherited from another program cannot fake it.
+# inherited from another program cannot fake it. The branch's name is never
+# printed: the remote chooses it, and the line goes into the agent's context.
 update=""
 ulog="$git_dir/worktree-update.log"
 base="" tip="" old_remote="" local_base=""
@@ -115,11 +116,6 @@ reach_origin() {
   tip="$(printf '%s\n' "$answer" | awk '$2 == "HEAD" { print $1; exit }')"
   # git does not check the name the server sent. One with a colon in it would
   # make the fetch below write some other branch here.
-  # The name is printed to the agent, so it may only be a plain branch name.
-  case "$base" in
-    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-]*) base="" ;;
-  esac
-  [ "${#base}" -le 100 ] || base=""
   if [ -z "$base" ] || [ -z "$tip" ] || ! g check-ref-format "refs/heads/$base" 2>>"$ulog"; then
     update="skipped, origin has no default branch"
     return 1
@@ -131,7 +127,7 @@ reach_origin() {
   # fetch names that place itself: a mirror's own mapping overwrites local branches.
   if ! g config --get-all remote.origin.fetch 2>>"$ulog" | sed 's/^+//' \
     | grep -qxF -e 'refs/heads/*:refs/remotes/origin/*' -e "refs/heads/$base:refs/remotes/origin/$base"; then
-    update="skipped, no local copy of origin/$base"
+    update="skipped, no local copy of origin's default branch"
     return 1
   fi
   if [ "$tip" != "$old_remote" ]; then
@@ -145,7 +141,7 @@ reach_origin() {
   fi
   tip="$(g rev-parse -q --verify "refs/remotes/origin/$base" 2>>"$ulog")"
   if [ -z "$tip" ]; then
-    update="skipped, no local copy of origin/$base"
+    update="skipped, no local copy of origin's default branch"
     return 1
   fi
 }
@@ -156,7 +152,9 @@ reach_origin() {
 # through the environment, since a branch name may hold characters -c cannot.
 ff() {
   local on n
-  on="$(g -C "$1" symbolic-ref --short -q HEAD 2>>"$ulog")"
+  # Not --short: with a tag of the same name it answers heads/<name>.
+  on="$(g -C "$1" symbolic-ref -q HEAD 2>>"$ulog")"
+  on="${on#refs/heads/}"
   n="${GIT_CONFIG_COUNT:-0}"
   case "$n" in ''|*[!0-9]*) n=0 ;; esac
   (
@@ -178,7 +176,7 @@ move() {
   fi
   moved_to="$(g -C "$1" rev-parse -q --verify HEAD 2>>"$ulog")"
   if [ "$moved_from" = "$moved_to" ]; then
-    result="left alone (ahead of origin/$base)"
+    result="left alone (ahead of origin's default branch)"
     return 1
   fi
   result="updated from ${moved_from:0:7}"
@@ -202,7 +200,7 @@ update_main() {
     return
   fi
   if [ "$on" != "$base" ]; then
-    result="left alone (on $on, not $base)"
+    result="left alone (on $on, not the default branch)"
     return
   fi
   if [ "$(g -C "$main" rev-parse -q --verify HEAD 2>>"$ulog")" = "$tip" ]; then
@@ -272,7 +270,7 @@ new_claude_session() {
 if new_claude_session; then
   if reach_origin; then
     update_main
-    update="origin/$base is ${tip:0:7}; main folder $result"
+    update="origin's default branch is ${tip:0:7}; main folder $result"
     update_worktree
     update="$update; worktree $result$warning"
   fi
