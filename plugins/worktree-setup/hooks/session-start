@@ -8,16 +8,19 @@ set -u
 
 input="$(cat 2>/dev/null || true)"
 
-# The session's directory comes from the harness on stdin. jq when present;
-# otherwise a sed that tolerates spaces around the colon. A path with an
-# escaped quote in it is beyond the sed and falls back to $PWD.
-cwd=""
-if command -v jq >/dev/null 2>&1; then
-  cwd="$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null || true)"
-else
-  cwd="$(printf '%s' "$input" | tr -d '\n' \
-    | sed -n 's/.*"cwd"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-fi
+# The fields come from the harness on stdin. jq when present; otherwise a sed
+# that tolerates spaces around the colon. A value with an escaped quote in it is
+# beyond the sed; a cwd it cannot read falls back to $PWD.
+field() {
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s' "$input" | jq -r --arg k "$1" '.[$k] // empty' 2>/dev/null || true
+  else
+    printf '%s' "$input" | tr -d '\n' \
+      | sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
+  fi
+}
+
+cwd="$(field cwd)"
 [ -n "$cwd" ] && [ -d "$cwd" ] || cwd="$PWD"
 cd "$cwd" 2>/dev/null || exit 0
 
@@ -35,6 +38,244 @@ fi
 branch="$(git symbolic-ref --short -q HEAD 2>/dev/null || true)"
 log="$git_dir/worktree-setup.log"
 
+# The update: bring the main folder and this worktree to the remote's default
+# branch before setup runs. Only for a new Claude Code session. Claude keeps its
+# transcripts under its own folder and the path arrives on stdin, so a variable
+# inherited from another program cannot fake it. The branch's name is never
+# printed: the remote chooses it, and the line goes into the agent's context.
+update=""
+ulog="$git_dir/worktree-update.log"
+base="" tip="" old_remote="" local_base=""
+
+# Every git command of the update goes through here: no hooks, no stashing, no
+# submodules, no background upkeep, and nothing that can ask for a password.
+# The settings stay inside the call, so setup never sees them.
+ssh_command=ssh
+g() {
+  GIT_TERMINAL_PROMPT=0 GIT_ASKPASS='' SSH_ASKPASS='' GCM_INTERACTIVE=never \
+    GIT_SSH_COMMAND="$ssh_command -o BatchMode=yes" \
+    git -c core.hooksPath=/dev/null -c merge.autoStash=false -c pull.twohead=ort \
+      -c submodule.recurse=false -c gc.auto=0 -c maintenance.auto=false "$@"
+}
+
+# limited <seconds> <command...>: run it in its own process group, TERM the
+# group at the limit and KILL what is left two seconds later. Returns the
+# command's status, 143 or 137 when the limit ended it. Stock macOS has no
+# timeout command. After a limit it waits for the KILL, so nothing it started
+# can still be writing when it returns.
+limited() {
+  local secs="$1" pid watcher status
+  shift
+  set -m
+  "$@" </dev/null &
+  pid=$!
+  ( sleep "$secs"; kill -TERM -- "-$pid"; sleep 2; kill -KILL -- "-$pid" ) 2>/dev/null &
+  watcher=$!
+  set +m
+  wait "$pid"
+  status=$?
+  case "$status" in
+    143|137) ;;
+    *) kill -TERM -- "-$watcher" 2>/dev/null ;;
+  esac
+  wait "$watcher" 2>/dev/null
+  return "$status"
+}
+
+# Why a network call gave nothing, from its exit status.
+unreached() {
+  case "$1" in
+    143|137) update="skipped, origin did not answer within ${limit}s" ;;
+    *) update="skipped, could not reach origin, see $ulog" ;;
+  esac
+}
+
+# Asks origin for its default branch and fetches it. Sets base, tip, old_remote
+# and local_base and returns 0, or sets update to the reason and returns 1.
+reach_origin() {
+  local answer status
+  limit="${WORKTREE_UPDATE_TIMEOUT:-15}"
+  case "$limit" in *[!0-9]*) limit=15 ;; esac
+  : >"$ulog"
+  if ! g remote get-url origin >/dev/null 2>>"$ulog"; then
+    update="skipped, no origin remote"
+    return 1
+  fi
+  ssh_command="${GIT_SSH_COMMAND:-$(g config --get core.sshCommand 2>>"$ulog")}"
+  ssh_command="${ssh_command:-ssh}"
+
+  # The local origin/HEAD is not used: it stays as it was when the remote's
+  # default branch changes.
+  answer="$(limited "$limit" g ls-remote --symref origin HEAD 2>>"$ulog")"
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    unreached "$status"
+    return 1
+  fi
+  base="$(printf '%s\n' "$answer" | awk '$1 == "ref:" && $3 == "HEAD" && sub(/^refs\/heads\//, "", $2) { print $2; exit }')"
+  tip="$(printf '%s\n' "$answer" | awk '$2 == "HEAD" { print $1; exit }')"
+  # git does not check the name the server sent. One with a colon in it would
+  # make the fetch below write some other branch here.
+  if [ -z "$base" ] || [ -z "$tip" ] || ! g check-ref-format "refs/heads/$base" 2>>"$ulog"; then
+    update="skipped, origin has no default branch"
+    return 1
+  fi
+
+  old_remote="$(g rev-parse -q --verify "refs/remotes/origin/$base" 2>>"$ulog")"
+  local_base="$(g rev-parse -q --verify "refs/heads/$base" 2>>"$ulog")"
+  # Only a clone that keeps origin's branches under refs/remotes/origin, and the
+  # fetch names that place itself: a mirror's own mapping overwrites local branches.
+  if ! g config --get-all remote.origin.fetch 2>>"$ulog" | sed 's/^+//' \
+    | grep -qxF -e 'refs/heads/*:refs/remotes/origin/*' -e "refs/heads/$base:refs/remotes/origin/$base"; then
+    update="skipped, no local copy of origin's default branch"
+    return 1
+  fi
+  if [ "$tip" != "$old_remote" ]; then
+    limited "$limit" g fetch --no-tags --no-recurse-submodules --refmap= origin \
+      "+refs/heads/$base:refs/remotes/origin/$base" >>"$ulog" 2>&1
+    status=$?
+    if [ "$status" -ne 0 ]; then
+      unreached "$status"
+      return 1
+    fi
+  fi
+  tip="$(g rev-parse -q --verify "refs/remotes/origin/$base" 2>>"$ulog")"
+  if [ -z "$tip" ]; then
+    update="skipped, no local copy of origin's default branch"
+    return 1
+  fi
+}
+
+# Move forward only. Git refuses when a local file would be overwritten, ignored
+# files included. The branch's own mergeOptions setting is emptied, because a
+# strategy named there can make a merge commit even with --ff-only. It goes
+# through the environment, since a branch name may hold characters -c cannot.
+ff() {
+  local on n
+  # Not --short: with a tag of the same name it answers heads/<name>.
+  on="$(g -C "$1" symbolic-ref -q HEAD 2>>"$ulog")"
+  on="${on#refs/heads/}"
+  n="${GIT_CONFIG_COUNT:-0}"
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  (
+    if [ -n "$on" ]; then
+      export "GIT_CONFIG_KEY_$n=branch.$on.mergeoptions" "GIT_CONFIG_VALUE_$n="
+      export GIT_CONFIG_COUNT=$((n + 1))
+    fi
+    g -C "$1" merge --ff-only --no-overwrite-ignore --no-autostash "refs/remotes/origin/$base"
+  ) >>"$ulog" 2>&1
+}
+
+# move <dir>: fast-forward it and set result to what happened. Sets moved_from
+# and moved_to when its commit changed, and returns 0 only then.
+move() {
+  moved_from="$(g -C "$1" rev-parse -q --verify HEAD 2>>"$ulog")"
+  if ! ff "$1"; then
+    result="left alone (git refused, see $ulog)"
+    return 1
+  fi
+  moved_to="$(g -C "$1" rev-parse -q --verify HEAD 2>>"$ulog")"
+  if [ "$moved_from" = "$moved_to" ]; then
+    result="left alone (ahead of origin's default branch)"
+    return 1
+  fi
+  result="updated from ${moved_from:0:7}"
+}
+
+# The main folder: the parent of the shared git folder, when git agrees that it
+# is a checkout of this repository. No check for local edits, so unrelated files
+# never block. Sets result, and warning when new migration files arrived.
+update_main() {
+  local main on added count first
+  warning=""
+  main="$(dirname "$common_dir")"
+  if [ "$(g -C "$main" rev-parse --absolute-git-dir 2>>"$ulog")" != "$common_dir" ] \
+    || [ "$(g -C "$main" rev-parse --is-inside-work-tree 2>>"$ulog")" != true ]; then
+    result="left alone (not found)"
+    return
+  fi
+  on="$(g -C "$main" symbolic-ref --short -q HEAD 2>>"$ulog")"
+  if [ -z "$on" ]; then
+    result="left alone (detached HEAD)"
+    return
+  fi
+  if [ "$on" != "$base" ]; then
+    result="left alone (on $on, not the default branch)"
+    return
+  fi
+  if [ "$(g -C "$main" rev-parse -q --verify HEAD 2>>"$ulog")" = "$tip" ]; then
+    result="already current"
+    return
+  fi
+  move "$main" || return
+  added="$(g -C "$main" diff-tree -r --no-renames --diff-filter=A --name-only "$moved_from" "$moved_to" 2>>"$ulog" \
+    | grep -iE '(^"?|/)(migrations?|migrate|alembic/versions)/' | grep -viE '\.md"?$')"
+  if [ -n "$added" ]; then
+    count="$(printf '%s\n' "$added" | wc -l | tr -d ' ')"
+    # The path goes into the agent's context, so it cannot carry a sentence.
+    first="$(printf '%s\n' "$added" | head -n 1 | LC_ALL=C tr -c 'A-Za-z0-9._/\n-' '?' | cut -c1-120)"
+    warning="; WARNING: main folder received $count new migration file(s) ($first), none were run"
+  fi
+}
+
+# This worktree, only when it has nothing of its own: clean, following no remote
+# branch but the base, and exactly where this clone last saw the base. An older
+# commit may be there on purpose. Sets result.
+update_worktree() {
+  local head edits ref upstream=""
+  head="$(g -C "$root" rev-parse -q --verify HEAD 2>>"$ulog")"
+  if [ "$head" = "$tip" ]; then
+    result="already current"
+    return
+  fi
+  # A paused rebase, am, bisect or revert can sit on a clean commit that is the base.
+  if [ -e "$git_dir/rebase-merge" ] || [ -e "$git_dir/rebase-apply" ] || [ -e "$git_dir/BISECT_START" ] \
+    || [ -e "$git_dir/REVERT_HEAD" ] || [ -e "$git_dir/sequencer" ]; then
+    result="left alone (is in the middle of a rebase, am, bisect or revert)"
+    return
+  fi
+  # A status that fails counts as edits.
+  if ! edits="$(g -C "$root" status --porcelain --untracked-files=normal --ignore-submodules=none 2>>"$ulog")" \
+    || [ -n "$edits" ]; then
+    result="left alone (has edits or untracked files)"
+    return
+  fi
+  ref="$(g -C "$root" symbolic-ref -q HEAD 2>>"$ulog")"
+  if [ -n "$ref" ]; then
+    upstream="$(g -C "$root" for-each-ref --format='%(upstream)' "$ref" 2>>"$ulog")"
+  fi
+  case "$upstream" in
+    ''|"refs/remotes/origin/$base") ;;
+    *)
+      upstream="${upstream#refs/heads/}"
+      result="left alone (tracks ${upstream#refs/remotes/})"
+      return ;;
+  esac
+  if [ -z "$head" ] || { [ "$head" != "$old_remote" ] && [ "$head" != "$local_base" ]; }; then
+    result="left alone (has its own commits, or is not at the base branch's last known commit)"
+    return
+  fi
+  move "$root"
+}
+
+new_claude_session() {
+  local home="${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}"
+  [ "$(field source)" = startup ] || return 1
+  case "$(field transcript_path)" in
+    "${home%/}/projects/"*) ;;
+    *) return 1 ;;
+  esac
+}
+
+if new_claude_session; then
+  if reach_origin; then
+    update_main
+    update="origin's default branch is ${tip:0:7}; main folder $result"
+    update_worktree
+    update="$update; worktree $result$warning"
+  fi
+fi
+
 setup="none declared"
 if [ -f "$root/Makefile" ] && grep -q '^worktree-setup:' "$root/Makefile"; then
   if (cd "$root" && WORKTREE_MAIN="$(dirname "$common_dir")" WORKTREE_PATH="$root" \
@@ -45,5 +286,5 @@ if [ -f "$root/Makefile" ] && grep -q '^worktree-setup:' "$root/Makefile"; then
   fi
 fi
 
-echo "Worktree: $root on ${branch:-detached HEAD}. Setup: $setup. Name the branch for the task before the first commit."
+echo "Worktree: $root on ${branch:-detached HEAD}.${update:+ Update: $update.} Setup: $setup. Name the branch for the task before the first commit."
 exit 0
