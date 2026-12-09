@@ -857,7 +857,10 @@ prompt_fake() {  # a reviewer that keeps its prompt and answers clean
   [[ "$prompt" == *'run targeted, non-destructive verification when necessary'* ]]
   # Confidence uses the severity words, so it is never on the first line.
   [[ "$prompt" == *"'Confidence: <High, Medium or Low>', never on the first line"* ]]
-  [[ "$prompt" == *"none of those four words elsewhere on that line"* ]]
+  # The parser reads Important as a severity too, and falls back to the whole
+  # block, Confidence line included, when the first line has no severity.
+  [[ "$prompt" == *"none of those four words, nor Important, elsewhere on that line"* ]]
+  [[ "$prompt" == *"'Unresolved:' and its number as a finding of its own, with its severity on its first line"* ]]
   for label in Description Evidence Trigger Impact Fix 'Regression test'; do
     [[ "$prompt" == *"'$label:'"* ]] || { echo "no '$label:' line asked for"; return 1; }
   done
