@@ -848,6 +848,27 @@ prompt_fake() {  # a reviewer that keeps its prompt and answers clean
   [ -z "$table" ]
 }
 
+@test "the step 6 prompt carries the adversarial review brief and keeps confidence and the verdict out of the parsed lines" {
+  prompt="$(sed -n '/^## Step 6\./,/^## Step 7\./p' "$SHIP_MD" | grep -F '$REVIEWER "')"
+  [[ "$prompt" == *'Act as an independent principal software engineer conducting an adversarial review'* ]]
+  [[ "$prompt" == *'Your responsibility is not to defend the existing implementation'* ]]
+  [[ "$prompt" == *'trace execution paths beyond the modified files'* ]]
+  [[ "$prompt" == *'do not manufacture findings to satisfy the review'* ]]
+  [[ "$prompt" == *'run targeted, non-destructive verification when necessary'* ]]
+  # Confidence uses the severity words, so it is never on the first line.
+  [[ "$prompt" == *"'Confidence: <High, Medium or Low>', never on the first line"* ]]
+  [[ "$prompt" == *"none of those four words elsewhere on that line"* ]]
+  for label in Description Evidence Trigger Impact Fix 'Regression test'; do
+    [[ "$prompt" == *"'$label:'"* ]] || { echo "no '$label:' line asked for"; return 1; }
+  done
+  # The verdict sits under its own header after the findings.
+  [[ "$prompt" == *"nothing else under that header; then a literal '## Verdict' header"* ]]
+  [[ "$prompt" == *'APPROVE, APPROVE WITH NON-BLOCKING FINDINGS or REQUEST CHANGES'* ]]
+  [[ "$prompt" == *'areas that could not be sufficiently verified'* ]]
+  [[ "$prompt" == *'A clean implementation should receive a clean review.'* ]]
+  [[ "$prompt" != *P0* ]]
+}
+
 # ---- the rescore rule ------------------------------------------------------------
 # tests/review-eval/scores.md is evidence about one reviewer line under one
 # prompt. A changed flag, model or prompt word makes a row evidence about

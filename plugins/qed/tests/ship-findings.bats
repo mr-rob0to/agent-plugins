@@ -319,6 +319,71 @@ EOF
   [ "${lines[0]}" = "$(printf 'High\tnone\tsrc/My App/Auth.swift\t10\t1. High: `src/My App/Auth.swift:10` trusts the token; see also `src/My App/Auth.swift:10`.')" ]
 }
 
+# The step 6 prompt asks for a Confidence line and labelled detail lines under
+# each finding, and a "## Verdict" section after the findings. Confidence uses
+# the severity words, so it must never change the severity the first line
+# gives, and the verdict must never be read as a finding.
+@test "parse reads a finding in the adversarial-review shape by its first line, whatever its Confidence line says" {
+  run --separate-stderr parse <<'EOF'
+## Findings
+
+1. High: the retry re-sends the charge with a new idempotency key
+   Location: `src/pay/charge.py:42`
+   Type: duplicate charge on retry
+   Confidence: Low
+   Description: each retry builds a fresh key, so the provider sees a new charge.
+
+   Evidence: `src/pay/client.py:88` calls charge() again from the timeout handler.
+   Trigger: the provider answers slower than the 5 second timeout.
+   Impact: a customer is charged twice; Medium traffic is enough.
+   Fix: build the key once per order and reuse it on every retry.
+   Regression test: time out the first call and assert one charge.
+EOF
+  [ "$status" -eq 0 ]
+  [ -z "$stderr" ]
+  [ "${#lines[@]}" -eq 1 ]
+  [ "${lines[0]}" = "$(printf 'High\tduplicate charge on retry\tsrc/pay/charge.py\t42\t1. High: the retry re-sends the charge with a new idempotency key')" ]
+}
+
+@test "parse reads nothing under a Verdict header as a finding" {
+  run --separate-stderr parse <<'EOF'
+## Findings
+
+1. Medium: the cache key leaves out the tenant
+   Location: `src/cache.py:17`
+   Type: cross-tenant cache read
+   Confidence: High
+
+## Verdict
+
+REQUEST CHANGES
+
+### Rationale
+High risk: a tenant can read another tenant's cached page at `src/cache.py:17`.
+
+### Could not verify
+Low traffic paths in `src/batch.py:3`.
+EOF
+  [ "$status" -eq 0 ]
+  [ -z "$stderr" ]
+  [ "${#lines[@]}" -eq 1 ]
+  [ "${lines[0]}" = "$(printf 'Medium\tcross-tenant cache read\tsrc/cache.py\t17\t1. Medium: the cache key leaves out the tenant')" ]
+}
+
+@test "parse reads No findings followed by a Verdict header as clean" {
+  run --separate-stderr parse <<'EOF'
+## Findings
+No findings.
+
+## Verdict
+APPROVE
+- Checked clean: High and Low paths of the retry loop at `src/pay/charge.py:42`.
+EOF
+  [ "$status" -eq 0 ]
+  [ -z "$stderr" ]
+  [ -z "$output" ]
+}
+
 @test "an unknown verb is a finding naming the verbs there are" {
   run --separate-stderr findings score
   [ "$status" -eq 2 ]
