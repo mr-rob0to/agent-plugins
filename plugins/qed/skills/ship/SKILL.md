@@ -408,7 +408,12 @@ there: `Confidence: Low` on a first line would read as severity Low. The
 parser stops at the next `## ` header, so the verdict is never read as a
 finding. Use the verdict and the could-not-verify areas when you verify the
 findings; they do not replace the gate's own reading, and a reviewer's
-APPROVE does not clear a finding it listed.
+APPROVE does not clear a finding it listed. **A REQUEST CHANGES verdict is
+never read as clean**, even over `No findings.` or over findings that do not
+block. Do not record the review until you have read its rationale: a defect
+it names is a finding to verify like any other, and an area it says it could
+not verify goes into the pull request body by name. In a combined gate, an
+area of the security coverage list it could not verify is a stop: ask.
 
 **Label each finding introduced or pre-existing.** The `label` call prints every
 finding again with a last field, `introduced` or `pre-existing`, decided from

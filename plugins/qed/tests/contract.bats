@@ -872,6 +872,14 @@ prompt_fake() {  # a reviewer that keeps its prompt and answers clean
   [[ "$prompt" != *P0* ]]
 }
 
+@test "the gate never reads a REQUEST CHANGES verdict as clean" {
+  six="$(sed -n '/^## Step 6\./,/^## Step 7\./p' "$SHIP_MD" | tr '\n' ' ' | tr -s ' ')"
+  [[ "$six" == *'A REQUEST CHANGES verdict is never read as clean'* ]]
+  [[ "$six" == *'even over `No findings.` or over findings that do not block'* ]]
+  [[ "$six" == *'Do not record the review until you have read its rationale'* ]]
+  [[ "$six" == *'an area of the security coverage list it could not verify is a stop: ask.'* ]]
+}
+
 # ---- the rescore rule ------------------------------------------------------------
 # tests/review-eval/scores.md is evidence about one reviewer line under one
 # prompt. A changed flag, model or prompt word makes a row evidence about
