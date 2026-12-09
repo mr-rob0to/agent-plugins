@@ -83,6 +83,20 @@ replaces the bundled files, never yours.
 In Claude Code only, `security-reviewer` may say `agent:<name>` to use one of
 your agents. Any other harness stops the gate on that value.
 
+### What the code reviewer is asked to do
+
+The code reviewer gets an adversarial brief: act as an independent principal
+engineer reviewing another agent's change, challenge its design, trace paths
+beyond the changed files, and report only findings it has evidence for. Each
+finding gives its severity (Critical, High, Medium or Low) on its first line,
+one file and line, a `Type:` line, and labelled lines for confidence, the
+defect, evidence, trigger, impact, fix and a regression test. After the
+findings comes a `## Verdict` section: APPROVE, APPROVE WITH NON-BLOCKING
+FINDINGS or REQUEST CHANGES, why, and what it could not verify. The gate reads
+severity and place from the first lines only, so confidence never changes a
+finding's severity and the verdict is never read as a finding. The security
+audit keeps its own prompt.
+
 ### Briefing the reviewers with REVIEW.md
 
 A repository can brief both reviewers with a `REVIEW.md` at its root. The gate

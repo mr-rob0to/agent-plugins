@@ -848,6 +848,38 @@ prompt_fake() {  # a reviewer that keeps its prompt and answers clean
   [ -z "$table" ]
 }
 
+@test "the step 6 prompt carries the adversarial review brief and keeps confidence and the verdict out of the parsed lines" {
+  prompt="$(sed -n '/^## Step 6\./,/^## Step 7\./p' "$SHIP_MD" | grep -F '$REVIEWER "')"
+  [[ "$prompt" == *'Act as an independent principal software engineer conducting an adversarial review'* ]]
+  [[ "$prompt" == *'Your responsibility is not to defend the existing implementation'* ]]
+  [[ "$prompt" == *'trace execution paths beyond the modified files'* ]]
+  [[ "$prompt" == *'do not manufacture findings to satisfy the review'* ]]
+  [[ "$prompt" == *'run targeted, non-destructive verification when necessary'* ]]
+  # Confidence uses the severity words, so it is never on the first line.
+  [[ "$prompt" == *"'Confidence: <High, Medium or Low>', never on the first line"* ]]
+  # The parser reads Important as a severity too, and falls back to the whole
+  # block, Confidence line included, when the first line has no severity.
+  [[ "$prompt" == *"none of those four words, nor Important, elsewhere on that line"* ]]
+  [[ "$prompt" == *"'Unresolved:' and its number as a finding of its own, with its severity on its first line"* ]]
+  for label in Description Evidence Trigger Impact Fix 'Regression test'; do
+    [[ "$prompt" == *"'$label:'"* ]] || { echo "no '$label:' line asked for"; return 1; }
+  done
+  # The verdict sits under its own header after the findings.
+  [[ "$prompt" == *"nothing else under that header; then a literal '## Verdict' header"* ]]
+  [[ "$prompt" == *'APPROVE, APPROVE WITH NON-BLOCKING FINDINGS or REQUEST CHANGES'* ]]
+  [[ "$prompt" == *'areas that could not be sufficiently verified'* ]]
+  [[ "$prompt" == *'A clean implementation should receive a clean review.'* ]]
+  [[ "$prompt" != *P0* ]]
+}
+
+@test "the gate never reads a REQUEST CHANGES verdict as clean" {
+  six="$(sed -n '/^## Step 6\./,/^## Step 7\./p' "$SHIP_MD" | tr '\n' ' ' | tr -s ' ')"
+  [[ "$six" == *'A REQUEST CHANGES verdict is never read as clean'* ]]
+  [[ "$six" == *'even over `No findings.` or over findings that do not block'* ]]
+  [[ "$six" == *'Do not record the review until you have read its rationale'* ]]
+  [[ "$six" == *'an area of the security coverage list it could not verify is a stop: ask.'* ]]
+}
+
 # ---- the rescore rule ------------------------------------------------------------
 # tests/review-eval/scores.md is evidence about one reviewer line under one
 # prompt. A changed flag, model or prompt word makes a row evidence about
